@@ -11,12 +11,15 @@ use std::{
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{Request, header},
+    http::{HeaderMap, Request, header},
 };
 use cloud::{APPLICATION, AUDIENCE, Cloud, Sort, TENANT, VOUCHING, forged, parts};
 use hammer::{
+    AppState,
     config::{Config, Mode, Pace, Place},
     console::ConsoleState,
+    deadline::Deadline,
+    mcp::tools,
     serve::{console_state, tenant_state},
     stops::Patience,
     worker,
@@ -65,6 +68,7 @@ fn lookup<'a>(
 
 struct Server {
     cloud: Arc<Cloud>,
+    state: Arc<AppState>,
     app: Router,
     /// Ends with the server.
     _tasks: JoinSet<()>,
@@ -119,7 +123,8 @@ impl Server {
         tasks.spawn(worker::run(Arc::clone(&state)));
         Self {
             cloud: Arc::clone(cloud),
-            app: hammer::tenant(state),
+            app: hammer::tenant(Arc::clone(&state)),
+            state,
             _tasks: tasks,
         }
     }
@@ -979,6 +984,53 @@ async fn a_change_that_is_found_done_still_tells_what_it_did() {
         server.list().await,
         ["198.18.5.1", "198.18.5.2", "198.18.5.9"]
     );
+}
+
+#[tokio::test]
+async fn a_call_that_did_not_get_to_write_in_time_gives_up() {
+    let (log, _collecting) = Log::collect();
+    let server = Server::start().await;
+    let cloud = &server.cloud;
+    server.call("ban_ips", ban(&["198.18.5.1"])).await;
+    // the storage is slow, and a second call waits behind the first one
+    let written = {
+        let mut blob = cloud.blob();
+        blob.slow_answers = Some(A_WHILE);
+        blob.writes
+    };
+    let first = server.call("ban_ips", ban(&["198.18.5.2"]));
+    let second = async {
+        until("the first one writes", async || {
+            cloud.blob().writes > written
+        })
+        .await;
+        let token = cloud.person(|_| {});
+        let mut headers = HeaderMap::new();
+        let token = format!("Bearer {token}").parse().expect("a header");
+        headers.insert(header::AUTHORIZATION, token);
+        let who = server.state.authenticator.identify(&headers).await;
+        let who = who.expect("a person");
+        let tool = tools::find("ban_ips").expect("a tool");
+        // its caller is told that it failed long before the storage is free again
+        let deadline = Deadline::after(A_WHILE / 4);
+        let arguments = ban(&["198.18.5.3"]);
+        tools::call(&server.state, &who, tool, arguments, deadline).await
+    };
+    let (first, second) = tokio::join!(first, second);
+    assert_eq!(texts(&first["banned"]), ["198.18.5.2"]);
+    let given_up = second.expect_err("it was too late");
+    assert_eq!(given_up.status, 503);
+    assert!(
+        given_up.message.contains("Nothing was changed"),
+        "{}",
+        given_up.message
+    );
+    // nothing of it happens later, and nothing says that it did
+    cloud.blob().slow_answers = None;
+    tokio::time::sleep(A_WHILE).await;
+    assert_eq!(server.list().await, ["198.18.5.1", "198.18.5.2"]);
+    assert_eq!(cloud.blob().writes, written + 1);
+    assert_eq!(log.audit("ban").len(), 2);
 }
 
 #[tokio::test]

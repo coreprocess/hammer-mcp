@@ -11,6 +11,7 @@ pub mod audit;
 pub mod bans;
 pub mod config;
 pub mod console;
+pub mod deadline;
 pub mod error;
 pub mod identity;
 pub mod keys;
@@ -27,7 +28,7 @@ pub mod tokens;
 pub mod web;
 pub mod worker;
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use axum::{
     Router,
@@ -36,7 +37,7 @@ use axum::{
     middleware,
     routing::get,
 };
-use tower_http::{set_header::SetResponseHeaderLayer, timeout::TimeoutLayer, trace::TraceLayer};
+use tower_http::{set_header::SetResponseHeaderLayer, trace::TraceLayer};
 
 use crate::{
     arm::Arm,
@@ -49,9 +50,6 @@ use crate::{
 
 /// The largest request names 500 addresses.
 const MAX_BODY: usize = 64 * 1024;
-/// No request takes longer from the end of its head on, however slowly its body is sent and whatever it waits for:
-/// a call writes one file and asks Azure a few questions. The head has its own limit, `serve::HEAD_TAKES`.
-const REQUEST_TAKES: Duration = Duration::from_secs(60);
 
 /// The Hammer of a tenant.
 pub struct AppState {
@@ -71,7 +69,6 @@ fn common(routes: Router, is_open: bool) -> Router {
     } else {
         routes
     };
-    let late = StatusCode::SERVICE_UNAVAILABLE;
     // no answer is anything else than what it says it is
     let as_it_says = SetResponseHeaderLayer::overriding(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -79,7 +76,7 @@ fn common(routes: Router, is_open: bool) -> Router {
     );
     routes
         .layer(DefaultBodyLimit::max(MAX_BODY))
-        .layer(TimeoutLayer::with_status_code(late, REQUEST_TAKES))
+        .layer(middleware::from_fn(deadline::keep))
         .layer(as_it_says)
         .layer(TraceLayer::new_for_http())
 }

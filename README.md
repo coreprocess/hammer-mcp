@@ -236,8 +236,11 @@ it in a file on its disk.
 - Hammer writes first and acts then, so an instance that stops in the middle leaves nothing another one cannot finish.
 - When the storage does not say whether it wrote, Hammer reads the file to find out and makes the change again if
   need be. Only when it cannot read either, the caller is told that it is unclear whether the change was saved.
-- A call that has begun is brought to its end, with its lines in the log, also when the caller hangs up or stops
-  waiting for the answer.
+- A call that has begun to write is brought to its end, with its lines in the log, also when the caller hangs up
+  or stops waiting for the answer. A call that has not begun to write 60 seconds after its request came, because
+  the storage is slow or other calls are ahead of it, gives up and changes nothing: no call takes effect minutes
+  after it failed. So a call that ended without a result (`503`, or a connection that broke) may have been carried
+  out or not; look at `list_bans` or `list_stopped` before repeating it.
 - An instance that starts without a file begins with an empty state and says so in its log; otherwise it logs how
   many bans and stopped resources it read. A file that vanishes later is an error, not an empty state: the instance
   keeps serving the list it knows, refuses every change and writes the alarm `store`, until the file is back or the
@@ -451,9 +454,11 @@ Lines with an `alarm` are what a deployment should alert on:
 - **The network** should let only the gateway reach `/list` (with `LIST_ACCESS=open` it must), and only the console
   and the agents reach `/mcp`. Hammer itself needs to reach Microsoft Entra ID (the keys that sign tokens), Azure
   Resource Manager and the storage.
-- **Requests** are limited to 64 KB and to 60 seconds; one that takes longer is answered with `503`. Hammer and the
+- **Requests** are limited to 64 KB and to 60 seconds; one that takes longer is answered with `503`, and after
+  such an answer the lists tell whether the call was carried out (see [The state](#the-state)). Hammer and the
   console speak HTTP/1.1 only. A client has 30 seconds to send the head of a request; a connection that takes
-  longer, or that waits so long for its next request, is closed. The console waits 30 seconds for a Hammer and reads at most 4 MB of its answer.
+  longer, or that waits so long for its next request, is closed. The console waits 30 seconds for a Hammer and
+  reads at most 4 MB of its answer.
 - **For browsers,** every answer carries `X-Content-Type-Options: nosniff`. Every answer of the console, its pages
   as well as `/config.json` and `/api`, carries a content security policy that lets a page load scripts only from the
   console and talk only to the console and to the sign-in; `/config.json` and `/api` are never cached.

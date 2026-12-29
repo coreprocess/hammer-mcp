@@ -10,6 +10,7 @@ use crate::{
     AppState,
     actions::{self, BanFilter, MAX_RESOURCES, MAX_SUBSCRIPTIONS, Paging, StartWish, StopWish},
     bans::{MAX_ADDRESSES, MAX_HOURS, MAX_REASON, Wish},
+    deadline::Deadline,
     error::{ApiError, ApiResult},
     identity::{Identified, Right},
 };
@@ -316,15 +317,17 @@ fn read<T: DeserializeOwned>(arguments: Value) -> ApiResult<T> {
 /// Carries a call out, if the sign-in allows it. People and agents are treated alike.
 ///
 /// The call runs in a task of its own. So what it has begun is brought to an end, with its lines in the log, also
-/// when the caller hangs up or does not wait for the answer.
+/// when the caller hangs up or does not wait for the answer. What it has not begun to write by `deadline`, when the
+/// caller is told at the latest that it failed, it gives up.
 pub async fn call(
     app: &Arc<AppState>,
     who: &Identified,
     tool: Tool,
     arguments: Value,
+    deadline: Deadline,
 ) -> ApiResult<Value> {
     let (app, who) = (Arc::clone(app), who.clone());
-    let call = tokio::spawn(async move { carry_out(&app, &who, tool, arguments).await });
+    let call = tokio::spawn(async move { carry_out(&app, &who, tool, arguments, deadline).await });
     call.await.unwrap_or_else(|error| {
         tracing::error!(%error, "a call did not come to an end");
         let message = "Hammer failed at this call. Look at the lists before you repeat it.";
@@ -337,6 +340,7 @@ async fn carry_out(
     who: &Identified,
     tool: Tool,
     arguments: Value,
+    deadline: Deadline,
 ) -> ApiResult<Value> {
     let caller = &who.caller;
     Ok(match tool {
@@ -349,12 +353,12 @@ async fn carry_out(
                 hours: input.hours,
                 allows_guarded: input.allow_guarded,
             };
-            json!(actions::ban(app, caller, wish).await?)
+            json!(actions::ban(app, caller, wish, deadline).await?)
         }
         Tool::UnbanIps => {
             who.require(Right::Ban)?;
             let UnbanInput { ips, reason } = read(arguments)?;
-            json!(actions::unban(app, caller, &ips, &reason).await?)
+            json!(actions::unban(app, caller, &ips, &reason, deadline).await?)
         }
         Tool::ListBans => {
             who.require(Right::Read)?;
@@ -382,7 +386,7 @@ async fn carry_out(
                 resources: &input.resources,
                 reason: &input.reason,
             };
-            json!(actions::stop(app, caller, wish).await?)
+            json!(actions::stop(app, caller, wish, deadline).await?)
         }
         Tool::ListStopped => {
             who.require(Right::Read)?;
@@ -402,7 +406,7 @@ async fn carry_out(
                 resources: &input.resources,
                 reason: &input.reason,
             };
-            json!(actions::start(app, caller, wish).await?)
+            json!(actions::start(app, caller, wish, deadline).await?)
         }
     })
 }

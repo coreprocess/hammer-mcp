@@ -87,7 +87,8 @@ A Hammer may run on several instances; the file of the state is the only thing t
 - No call of a tool waits for Azure to finish: it writes what is to be done and returns; the worker carries it out.
 - A call of a tool runs in a task of its own (`mcp/tools.rs`), and so does a fetch of the signing keys (`keys.rs`):
   a caller who hangs up ends neither, so a change always comes with its line in the log, and nobody can keep the
-  keys from the others.
+  keys from the others. Such a task never begins to write after the deadline of its request (`deadline.rs`,
+  `Keeper::change_by`); once it has begun, it finishes.
 - The worker has two loops (`worker.rs`): one reads the file and tidies the bans, the other one looks at Azure and
   gives the orders. Nothing the first one does may wait for Azure, and a subscription that answers `429` may not hold
   up the others.

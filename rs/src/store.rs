@@ -9,7 +9,7 @@ use reqwest::{Response, StatusCode, header};
 use tokio::sync::{Mutex, watch};
 use url::Url;
 
-use crate::{state::State, tokens::Credential};
+use crate::{deadline::Deadline, state::State, tokens::Credential};
 
 const API_VERSION: &str = "2023-11-03";
 /// So often a change is made again on top of what another instance wrote.
@@ -31,6 +31,9 @@ pub enum StoreError {
     /// The file was written, or not, and it could not be read to find out.
     #[error("it is unclear whether the file was written: {0}")]
     Unclear(String),
+    /// The change was given up before it was written: its time was over.
+    #[error("the change was not written in time")]
+    Late,
     #[error("{0}")]
     Other(String),
 }
@@ -272,8 +275,19 @@ impl Keeper {
 
     /// Changes the state and returns once the change is in the file. `act` runs again when another instance was
     /// faster; when it fails, nothing is written.
-    pub async fn change<T, E>(
+    pub async fn change<T, E>(&self, act: impl FnMut(&mut State) -> Result<T, E>) -> Result<T, E>
+    where
+        E: From<StoreError>,
+    {
+        self.change_by(None, act).await
+    }
+
+    /// Like `change`, for a call somebody waits for: a write that has not begun by the deadline is not begun. The
+    /// storage may be slow, or many calls may wait for one another, and none of them is to take effect long after
+    /// its caller was told that it failed. A write that has begun is brought to its end.
+    pub async fn change_by<T, E>(
         &self,
+        deadline: Option<Deadline>,
         mut act: impl FnMut(&mut State) -> Result<T, E>,
     ) -> Result<T, E>
     where
@@ -306,6 +320,9 @@ impl Keeper {
                 // and another instance wrote after it. Then the first run tells what this change did, not the
                 // one that found it done; the caller and the log have to learn it.
                 return Ok(first.unwrap_or(result));
+            }
+            if deadline.is_some_and(Deadline::is_over) {
+                return Err(StoreError::Late.into());
             }
             let body = serde_json::to_vec(&state).map_err(other)?;
             // if the answer gets lost, the file may be written or not: it is read again before the next change

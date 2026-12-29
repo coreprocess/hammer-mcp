@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::tools;
-use crate::{AppState, config::version, identity::Identified};
+use crate::{AppState, config::version, deadline::Deadline, identity::Identified};
 
 const CURRENT: &str = "2026-07-28";
 /// Newest first.
@@ -104,6 +104,7 @@ impl Failure {
 pub async fn answer(
     state: &Arc<AppState>,
     who: &Identified,
+    deadline: Deadline,
     headers: &HeaderMap,
     body: &[u8],
 ) -> Response {
@@ -128,7 +129,7 @@ pub async fn answer(
             .into_response(None);
     }
     let result = match revision(headers, &method, &params) {
-        Ok(revision) => call(state, who, revision, &method, params).await,
+        Ok(revision) => call(state, who, deadline, revision, &method, params).await,
         Err(failure) => Err(failure),
     };
     match result {
@@ -196,6 +197,7 @@ fn decoded(value: &str) -> Option<String> {
 async fn call(
     state: &Arc<AppState>,
     who: &Identified,
+    deadline: Deadline,
     revision: Revision,
     method: &str,
     params: Map<String, Value>,
@@ -223,7 +225,7 @@ async fn call(
         })),
         (Current, "tools/list") => cacheable(json!({"tools": tools::definitions()})),
         (WithHandshake, "tools/list") => json!({"tools": tools::definitions()}),
-        (_, "tools/call") => call_tool(state, who, revision, params).await?,
+        (_, "tools/call") => call_tool(state, who, deadline, revision, params).await?,
         _ => {
             let status = match revision {
                 Current => StatusCode::NOT_FOUND,
@@ -241,6 +243,7 @@ async fn call(
 async fn call_tool(
     state: &Arc<AppState>,
     who: &Identified,
+    deadline: Deadline,
     revision: Revision,
     mut params: Map<String, Value>,
 ) -> Result<Value, Failure> {
@@ -256,17 +259,19 @@ async fn call_tool(
         return Err(Failure::new(status, INVALID_PARAMS, "Unknown tool"));
     };
     let arguments = params.remove("arguments").unwrap_or_else(|| json!({}));
-    Ok(match tools::call(state, who, tool, arguments).await {
-        // the text is for clients that do not read structured content
-        Ok(result) => json!({
-            "content": [{"type": "text", "text": result.to_string()}],
-            "structuredContent": result,
-            "isError": false,
-        }),
-        Err(error) => {
-            json!({"content": [{"type": "text", "text": error.message}], "isError": true})
-        }
-    })
+    Ok(
+        match tools::call(state, who, tool, arguments, deadline).await {
+            // the text is for clients that do not read structured content
+            Ok(result) => json!({
+                "content": [{"type": "text", "text": result.to_string()}],
+                "structuredContent": result,
+                "isError": false,
+            }),
+            Err(error) => {
+                json!({"content": [{"type": "text", "text": error.message}], "isError": true})
+            }
+        },
+    )
 }
 
 fn server_info() -> Value {

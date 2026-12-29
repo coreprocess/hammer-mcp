@@ -24,7 +24,7 @@ thiserror = "2"
 time = { version = "0.3", features = ["serde-well-known", "formatting", "parsing"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync", "fs"] }
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.7", features = ["trace", "fs", "set-header", "timeout"] }
+tower-http = { version = "0.7", features = ["trace", "fs", "set-header"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 url = { version = "2", features = ["serde"] }

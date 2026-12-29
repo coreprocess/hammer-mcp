@@ -15,6 +15,7 @@ use crate::{
     arm::{ArmError, Found, is_resource_id, is_subscription_id},
     audit,
     bans::{self, Ban, Banned, End, PastBan, Unbanned, Wish},
+    deadline::Deadline,
     error::{ApiError, ApiResult},
     state::{Caller, CallerKind, State, one_line, refused_text},
     stops::{
@@ -89,12 +90,19 @@ fn note_reason(action: &str, caller: &Caller, reason: &str) {
     tracing::debug!(action, by_id = caller.id, reason, "the reason of a call");
 }
 
-pub async fn ban(app: &AppState, caller: &Caller, wish: Wish<'_>) -> ApiResult<Banned> {
+pub async fn ban(
+    app: &AppState,
+    caller: &Caller,
+    wish: Wish<'_>,
+    deadline: Deadline,
+) -> ApiResult<Banned> {
     let guard = &app.config.guard;
     let now = OffsetDateTime::now_utc();
     let outcome = app
         .keeper
-        .change(|state| Ok::<_, ApiError>(state.ban(guard, caller, wish, now)?))
+        .change_by(Some(deadline), |state| {
+            Ok::<_, ApiError>(state.ban(guard, caller, wish, now)?)
+        })
         .await?;
     for ip in &outcome.banned {
         audit_ban("ban", caller, *ip, Some(wish.hours));
@@ -120,11 +128,14 @@ pub async fn unban(
     caller: &Caller,
     addresses: &[String],
     reason: &str,
+    deadline: Deadline,
 ) -> ApiResult<Unbanned> {
     let now = OffsetDateTime::now_utc();
     let outcome = app
         .keeper
-        .change(|state| Ok::<_, ApiError>(state.unban(addresses, caller, reason, now)?))
+        .change_by(Some(deadline), |state| {
+            Ok::<_, ApiError>(state.unban(addresses, caller, reason, now)?)
+        })
         .await?;
     for ip in &outcome.unbanned {
         audit_ban("unban", caller, *ip, None);
@@ -430,7 +441,12 @@ async fn seen_now(app: &AppState, found: &[Resource]) -> ApiResult<BTreeMap<Stri
 
 /// Orders to stop everything in the subscriptions and the resources. Each target is checked by itself; what is
 /// refused does not hold the others up.
-pub async fn stop(app: &AppState, caller: &Caller, wish: StopWish<'_>) -> ApiResult<StopResult> {
+pub async fn stop(
+    app: &AppState,
+    caller: &Caller,
+    wish: StopWish<'_>,
+    deadline: Deadline,
+) -> ApiResult<StopResult> {
     let limits = &app.config.limits;
     let reason = bans::reason(wish.reason)?;
     if wish.subscriptions.is_empty() && wish.resources.is_empty() {
@@ -517,7 +533,7 @@ pub async fn stop(app: &AppState, caller: &Caller, wish: StopWish<'_>) -> ApiRes
             state.order_stop(found.clone(), &seen, insist, caller, &reason, now)
         };
         app.keeper
-            .change(|state| Ok::<_, ApiError>(order(state)))
+            .change_by(Some(deadline), |state| Ok::<_, ApiError>(order(state)))
             .await?
     };
     let accepted = ordered.accepted.into_iter().map(|resource| {
@@ -575,6 +591,7 @@ pub async fn start(
     app: &AppState,
     caller: &Caller,
     wish: StartWish<'_>,
+    deadline: Deadline,
 ) -> ApiResult<StartOrdered> {
     let reason = bans::reason(wish.reason)?;
     count(wish.subscriptions, wish.resources)?;
@@ -601,7 +618,7 @@ pub async fn start(
     };
     let ordered = app
         .keeper
-        .change(|state| Ok::<_, ApiError>(order(state)))
+        .change_by(Some(deadline), |state| Ok::<_, ApiError>(order(state)))
         .await?;
     let Caller { id, name, kind } = caller;
     let by_kind = audit::name(kind);
