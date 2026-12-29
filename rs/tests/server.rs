@@ -3,8 +3,9 @@
 mod cloud;
 
 use std::{
+    cell::RefCell,
     io,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Once},
     time::Duration,
 };
 
@@ -197,9 +198,22 @@ impl Server {
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<Vec<u8>>>);
 
-impl io::Write for Log {
+thread_local! {
+    /// Where the lines of this thread go while a test collects them.
+    static COLLECTED: RefCell<Option<Log>> = const { RefCell::new(None) };
+}
+
+/// Passes every line on to the test that collects on this thread, if one does.
+struct ToTheTest;
+
+impl io::Write for ToTheTest {
     fn write(&mut self, part: &[u8]) -> io::Result<usize> {
-        self.0.lock().expect("no panic").extend_from_slice(part);
+        // a thread that is ending has nothing left to collect into
+        let _ = COLLECTED.try_with(|collected| {
+            if let Some(log) = collected.borrow().as_ref() {
+                log.0.lock().expect("no panic").extend_from_slice(part);
+            }
+        });
         Ok(part.len())
     }
 
@@ -208,17 +222,39 @@ impl io::Write for Log {
     }
 }
 
+/// Ends the collecting on its thread when it is dropped.
+struct Collecting;
+
+impl Drop for Collecting {
+    fn drop(&mut self) {
+        COLLECTED.set(None);
+    }
+}
+
 impl Log {
-    /// Collects for as long as the guard lives.
-    fn collect() -> (Self, tracing::subscriber::DefaultGuard) {
+    /// Collects what this thread logs for as long as the guard lives.
+    ///
+    /// One subscriber serves all tests and hands each line to the thread it came from. A subscriber per thread
+    /// (`tracing::subscriber::set_default`) loses lines: `tracing` remembers per place in the code whether anybody
+    /// listens, and it asks only the thread that gets there first. Is that a test that does not collect, the place
+    /// stays silent for the test that does.
+    fn collect() -> (Self, Collecting) {
+        static FOR_ALL_TESTS: Once = Once::new();
+        FOR_ALL_TESTS.call_once(|| {
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                .flatten_event(true)
+                .with_writer(|| ToTheTest)
+                .finish();
+            tracing::subscriber::set_global_default(subscriber)
+                .expect("nothing else in the tests sets a subscriber");
+            // a place another thread reached while the subscriber was being set may have been told that nobody
+            // listens
+            tracing::callsite::rebuild_interest_cache();
+        });
         let log = Self::default();
-        let writer = log.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .flatten_event(true)
-            .with_writer(move || writer.clone())
-            .finish();
-        (log, tracing::subscriber::set_default(subscriber))
+        COLLECTED.set(Some(log.clone()));
+        (log, Collecting)
     }
 
     /// The lines in which `field` has this value.
@@ -237,6 +273,19 @@ impl Log {
         lines.retain(|line| line["message"] == "audit");
         lines
     }
+}
+
+#[test]
+fn a_test_collects_its_lines_whoever_logged_there_first() {
+    fn log_it() {
+        tracing::info!(action = "probe", "audit");
+    }
+    let (log, _collecting) = Log::collect();
+    // a thread that does not collect is the first one at this place
+    std::thread::spawn(log_it).join().expect("no panic");
+    log_it();
+    // only what the thread of the test logged is collected
+    assert_eq!(log.audit("probe").len(), 1);
 }
 
 async fn send(
@@ -1666,7 +1715,11 @@ async fn a_call_nobody_could_check_in_time_stops_nothing_later() {
         cloud.state()["stopped"][&web] == first
     })
     .await;
-    // somebody has to know that it may run on
+    // somebody has to know that it may run on; the worker writes the state first and the log then
+    until("the log tells that it lapsed", async || {
+        !log.audit("forget_stop_again").is_empty()
+    })
+    .await;
     assert_eq!(log.lines("alarm", "unseen").len(), 1);
     assert_eq!(log.audit("forget_stop_again")[0]["why"], "unseen");
     cloud.things().get(&web).is_hidden = false;
