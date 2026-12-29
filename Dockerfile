@@ -10,7 +10,7 @@ RUN corepack enable && pnpm fetch
 COPY ts ./
 RUN pnpm install --frozen-lockfile --offline && pnpm build
 
-FROM rust:1.98.0-bookworm@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922 AS server
+FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS server
 WORKDIR /src/rs
 COPY rs ./
 RUN cargo build --release --locked
