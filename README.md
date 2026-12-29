@@ -134,9 +134,12 @@ Hammer stops and starts:
 | `cluster` | AKS cluster | `stop` | `start` |
 
 A job counts as stopped only when it is suspended and none of its executions runs any more; until then the order
-that ends them is given again. A job that somebody suspended before the call is not Hammer's to resume: Hammer ends
-what it still runs, for at most 30 minutes, the entry stays `pending` meanwhile and then goes to the history as
-`not_running`. Logic Apps (Standard) are left out, and so are deployment slots.
+that ends them is given again. A job that somebody suspended before the call is not Hammer's to resume: Hammer only ends
+what it still runs, and the entry stays `pending` meanwhile. Once nothing of it runs any more, the entry goes to the
+history as `not_running`. The order that ends the executions is given for at most 30 minutes after the call. What
+still runs then is left to end by itself, and the entry stays `pending` until it has, or until somebody calls
+`stop` for the job again (Hammer tries anew) or `start` (the entry ends as `cancelled`). Logic Apps (Standard) are
+left out, and so are deployment slots.
 
 **Targets.** `list_targets` shows the subscriptions the identity can see and Hammer may stop something in, with the
 number of resources of each kind; with `subscription` it lists the resources of that one with their IDs. `stop` takes
@@ -250,7 +253,8 @@ it in a file on its disk.
 - The log is the second copy: every decision is a line (see [Logs and alarms](#logs-and-alarms)). Whoever loses the
   file finds there what Hammer stopped. A blob container with versioning keeps older versions of the file.
 
-The file belongs to Hammer. A newer version reads what an older one wrote.
+The file belongs to Hammer. A newer version reads what an older one wrote. The other way round does not hold, so
+instances of different versions do not share a file (see [Operation](#operation)).
 
 ## Sign-in
 
@@ -452,7 +456,10 @@ Lines with an `alarm` are what a deployment should alert on:
 - **Health:** `GET /healthz` answers `200` while the process answers. Trouble with the storage or with Azure is not
   mended by a restart; the alarms tell about it.
 - **Several instances** of a Hammer may run at once; they coordinate through the file of the state alone. Each one
-  looks at Azure by itself.
+  looks at Azure by itself. All of them run the same version. Never let an older and a newer Hammer work on one
+  file at the same time, also not during an update: stop the old instances before the new ones start. An older
+  Hammer writes the file back without what it does not know, and what a newer one noted there is lost; or it
+  refuses the file and changes nothing.
 - **The network** should let only the gateway reach `/list` (with `LIST_ACCESS=open` it must), and only the console
   and the agents reach `/mcp`. Hammer itself needs to reach Microsoft Entra ID (the keys that sign tokens), Azure
   Resource Manager and the storage.

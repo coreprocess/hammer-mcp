@@ -34,7 +34,8 @@ directly, Claude Code reads it through the `CLAUDE.md` symlink. Reusable workflo
   checked against its schema, and the types come from the schemas: never cast an answer to a type.
 - A console serves Hammers of several versions. A list of values in an answer (kinds, phases, outcomes, reasons of
   refusals) is read as text and shown through `named` (`src/language/named.ts`), so a value of a later Hammer
-  appears as it came and a call that was carried out never looks like a failure.
+  appears as it came and a call that was carried out never looks like a failure. A field that is added to an answer
+  is optional in its schema (`v.optional`), so that the console still understands the Hammers that do not send it.
 - Every text a person reads is in `src/language`, in English and in German.
 
 ### Checks before a commit
@@ -93,6 +94,9 @@ A Hammer may run on several instances; the file of the state is the only thing t
 - The worker has two loops (`worker.rs`): one reads the file and tidies the bans, the other one looks at Azure and
   gives the orders. Nothing the first one does may wait for Azure, and a subscription that answers `429` may not hold
   up the others.
+- The instances of one file run the same build. An older build writes the file back without the fields it does not
+  know (`stop_again` or `told_to_start` would be lost). So a change of the format of the file raises `VERSION` in
+  `state.rs`, and an older build then refuses the file.
 - A change to coordination comes with a test that runs two instances against one file (`two_instances_write_one_file`,
   `a_second_instance_takes_over`).
 
