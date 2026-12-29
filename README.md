@@ -451,9 +451,9 @@ Lines with an `alarm` are what a deployment should alert on:
 - **The network** should let only the gateway reach `/list` (with `LIST_ACCESS=open` it must), and only the console
   and the agents reach `/mcp`. Hammer itself needs to reach Microsoft Entra ID (the keys that sign tokens), Azure
   Resource Manager and the storage.
-- **Requests** are limited to 64 KB and to 60 seconds; one that takes longer is answered with `503`. A client has
-  30 seconds to send the head of a request; a connection that takes longer, or that waits so long for its next
-  request, is closed. The console waits 30 seconds for a Hammer and reads at most 4 MB of its answer.
+- **Requests** are limited to 64 KB and to 60 seconds; one that takes longer is answered with `503`. Hammer and the
+  console speak HTTP/1.1 only. A client has 30 seconds to send the head of a request; a connection that takes
+  longer, or that waits so long for its next request, is closed. The console waits 30 seconds for a Hammer and reads at most 4 MB of its answer.
 - **For browsers,** every answer carries `X-Content-Type-Options: nosniff`. Every answer of the console, its pages
   as well as `/config.json` and `/api`, carries a content security policy that lets a page load scripts only from the
   console and talk only to the console and to the sign-in; `/config.json` and `/api` are never cached.

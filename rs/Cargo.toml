@@ -14,8 +14,8 @@ unsafe_code = "forbid"
 axum = "0.8"
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-hyper = { version = "1", features = ["http1", "http2", "server"] }
-hyper-util = { version = "0.1", features = ["http1", "http2", "server-auto", "server-graceful", "service", "tokio"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server-graceful", "service", "tokio"] }
 jsonwebtoken = { version = "10.3", features = ["aws_lc_rs"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "form", "http2", "rustls"] }
 serde = { version = "1", features = ["derive"] }
