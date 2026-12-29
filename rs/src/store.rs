@@ -244,7 +244,7 @@ impl Keeper {
                 if !state.is_known() {
                     return Err(StoreError::Unreadable("a later version wrote it".into()));
                 }
-                (state, etag, true)
+                (state.upgraded(), etag, true)
             }
         };
         if known.is_none() && exists {

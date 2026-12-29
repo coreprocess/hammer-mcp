@@ -31,7 +31,8 @@ function useColumns(ended: boolean, onUnban: (ip: string) => void): Column<Ban>[
     const shared: Column<Ban>[] = [
         {
             label: words.ip,
-            width: 16,
+            // an IPv6 network is up to 24 characters long
+            width: 20,
             cell: ({ ip, guarded, not_in_list }) => {
                 // a ban the gateway does not get is the more important thing to know about it
                 const note = not_in_list === undefined ? guarded && words.guarded : named(words.notInList, not_in_list);
@@ -39,7 +40,7 @@ function useColumns(ended: boolean, onUnban: (ip: string) => void): Column<Ban>[
                 return note === false ? address : <TwoLines first={address} second={note} />;
             },
         },
-        { label: words.reason, width: 26, cell: ({ reason }) => reason },
+        { label: words.reason, width: 22, cell: ({ reason }) => reason },
         {
             label: words.by,
             width: 18,

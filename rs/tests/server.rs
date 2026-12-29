@@ -107,8 +107,8 @@ impl Server {
             ("AZURE_CLIENT_ID", "identity"),
             ("AZURE_MANAGEMENT_ENDPOINT", cloud.address.as_str()),
             ("STORE", "https://store.example.com/state/hammer.json"),
-            ("PROTECTED_IPS", "198.18.0.0/24"),
-            ("GUARDED_IPS", "198.18.1.0/24"),
+            ("PROTECTED_IPS", "198.18.0.0/24, 2001:2:0:a00::/56"),
+            ("GUARDED_IPS", "198.18.1.0/24 2001:2:0:b00::7"),
             ("LIST_ACCESS", "open"),
             ("OWN_SUBSCRIPTION", OWN),
             ("EXCLUDED_SUBSCRIPTIONS", EXCLUDED),
@@ -164,15 +164,24 @@ impl Server {
         send(&self.app, token, "POST", "/mcp", &[], &body).await
     }
 
-    /// The addresses the gateway gets.
+    /// The addresses the gateway gets, and after them the networks.
     async fn list(&self) -> Vec<String> {
         let (status, body) = send(&self.app, None, "GET", "/list", &[], &Value::Null).await;
         assert_eq!(status, 200, "{body}");
         assert_eq!(body["version"], 1);
         let addresses = body["addresses"].as_array().expect("addresses");
-        addresses
-            .iter()
-            .map(|address| address.as_str().expect("a text").to_owned())
+        let networks = body["networks"].as_array().expect("networks");
+        // a gateway that knows IPv4 only finds nothing else among the addresses
+        for address in addresses {
+            let text = address.as_str().expect("a text");
+            assert!(text.parse::<std::net::Ipv4Addr>().is_ok(), "{text}");
+        }
+        for network in networks {
+            let text = network.as_str().expect("a text");
+            assert!(text.ends_with("::/64"), "{text}");
+        }
+        let both = addresses.iter().chain(networks);
+        both.map(|entry| entry.as_str().expect("a text").to_owned())
             .collect()
     }
 
@@ -442,6 +451,11 @@ async fn what_may_not_be_banned_is_refused_for_everybody() {
             "10.0.0.1",
             "198.18.6.0/24",
             "2001:db8::1",
+            "2001:2:0:aff::1",
+            "2001:2:0:b00:ffff::/64",
+            "::ffff:198.18.6.1",
+            "2001:2:0:c00::/56",
+            "2001:2:0:c00::1%eth0",
         ];
         let outcome = server
             .call_as(&token, "ban_ips", ban(&addresses))
@@ -452,6 +466,11 @@ async fn what_may_not_be_banned_is_refused_for_everybody() {
         assert_eq!(
             codes,
             [
+                "protected",
+                "guarded",
+                "not_public",
+                "no_address",
+                "not_public",
                 "protected",
                 "guarded",
                 "not_public",
@@ -838,6 +857,128 @@ async fn nothing_of_the_protocol_answers_without_a_sign_in() {
     assert!(server.list().await.is_empty());
 }
 
+#[tokio::test]
+async fn an_ipv6_address_is_banned_as_its_network() {
+    let (log, _collecting) = Log::collect();
+    let server = Server::start().await;
+    let cloud = &server.cloud;
+    let agent = cloud.application(|_| {});
+
+    // an address, another one of its network, the network itself in another writing, and an IPv4 address
+    let asked = [
+        "2001:2:0:1::7",
+        "2001:2:0:1:FFFF:ffff:ffff:ffff",
+        "2001:0002:0000:0001::/64",
+        "198.18.5.1",
+        "2001:2:0:2:1::",
+    ];
+    let banned = server
+        .call_as(&agent, "ban_ips", ban(&asked))
+        .await
+        .expect("a result");
+    assert_eq!(
+        texts(&banned["banned"]),
+        ["2001:2:0:1::/64", "198.18.5.1", "2001:2:0:2::/64"]
+    );
+    assert_eq!(banned["refused"], json!([]));
+    let (_, list) = send(&server.app, None, "GET", "/list", &[], &Value::Null).await;
+    let networks = ["2001:2:0:1::/64", "2001:2:0:2::/64"];
+    assert_eq!(
+        list,
+        json!({"version": 1, "addresses": ["198.18.5.1"], "networks": networks})
+    );
+    assert_eq!(
+        column(&json!(log.audit("ban")), "ip"),
+        ["2001:2:0:1::/64", "198.18.5.1", "2001:2:0:2::/64"]
+    );
+    // the file names the network, and is of the version that knows networks
+    let state = cloud.state();
+    assert_eq!(state["version"], 2);
+    assert_eq!(state["bans"]["2001:2:0:1::/64"]["by"]["id"], APPLICATION);
+
+    // a ban of a network ends by itself: another instance banned one that ends soon
+    cloud.blob().rewrite(|state| {
+        let mut ending = state["bans"]["2001:2:0:2::/64"].clone();
+        ending["until"] = json!(in_time(time::Duration::milliseconds(300)));
+        state["bans"]["2001:2:0:9::/64"] = ending;
+    });
+    until("the file is tidied", async || {
+        cloud.state()["past_bans"][0]["ip"] == "2001:2:0:9::/64"
+    })
+    .await;
+    assert_eq!(
+        cloud.state()["past_bans"][0]["end"],
+        json!({"how": "expired"})
+    );
+    assert_eq!(server.list().await.len(), 3);
+    assert_eq!(
+        column(&json!(log.audit("expire")), "ip"),
+        ["2001:2:0:9::/64"]
+    );
+
+    // any address of a network finds its ban, and so does a part of what the list shows
+    for search in [
+        "2001:2:0:1:a:b:c:d",
+        "2001:0002:0:1::",
+        "2001:2:0:1::/64",
+        "0:1::/",
+    ] {
+        let found = server.call("list_bans", json!({"search": search})).await;
+        assert_eq!(
+            column(&found["entries"], "ip"),
+            ["2001:2:0:1::/64"],
+            "{search}"
+        );
+    }
+    let all = server.call("list_bans", json!({})).await;
+    assert_eq!(
+        (all["total"].clone(), all["capacity"].clone()),
+        (json!(3), json!(9500))
+    );
+
+    // banning again for a shorter time keeps the ban, and any address of the network takes it back
+    let mut again = ban(&["2001:2:0:1::99"]);
+    again["hours"] = json!(1);
+    let kept = server.call("ban_ips", again).await;
+    assert_eq!(kept["banned"], json!([]));
+    assert_eq!(column(&kept["kept"], "ip"), ["2001:2:0:1::/64"]);
+    let freed = server
+        .call(
+            "unban_ips",
+            json!({"ips": ["2001:2:0:1:5::", "2001:2:0:3::1", "2001:2::/48"], "reason": "over"}),
+        )
+        .await;
+    assert_eq!(texts(&freed["unbanned"]), ["2001:2:0:1::/64"]);
+    assert_eq!(
+        texts(&freed["not_banned"]),
+        ["2001:2:0:3::1", "2001:2::/48"]
+    );
+    assert_eq!(
+        column(&json!(log.audit("unban")), "ip"),
+        ["2001:2:0:1::/64"]
+    );
+    assert_eq!(server.list().await, ["198.18.5.1", "2001:2:0:2::/64"]);
+    let ended = server.call("list_bans", json!({"ended": true})).await;
+    assert_eq!(
+        column(&ended["entries"], "ip"),
+        ["2001:2:0:1::/64", "2001:2:0:9::/64"]
+    );
+
+    // a guarded address makes its network a guarded one: it is banned expressly, and marked
+    let mut guarded = ban(&["2001:2:0:b00::1"]);
+    guarded["allow_guarded"] = json!(true);
+    let banned = server.call("ban_ips", guarded).await;
+    assert_eq!(texts(&banned["banned"]), ["2001:2:0:b00::/64"]);
+    let found = server.call("list_bans", json!({"search": "b00"})).await;
+    assert_eq!(found["entries"][0]["guarded"], true);
+    assert!(
+        server
+            .list()
+            .await
+            .contains(&"2001:2:0:b00::/64".to_owned())
+    );
+}
+
 /// A point in time as the file has it.
 fn in_time(from_now: time::Duration) -> String {
     let at = OffsetDateTime::now_utc() + from_now;
@@ -865,6 +1006,8 @@ async fn a_ban_ends_by_itself() {
         cloud.state()["past_bans"][0]["ip"] == "198.18.5.1"
     })
     .await;
+    // the file was of the version before; what is written is of the current one
+    assert_eq!(cloud.state()["version"], 2);
     assert_eq!(
         cloud.state()["past_bans"][0]["end"],
         json!({"how": "expired"})

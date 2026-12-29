@@ -1,6 +1,6 @@
 # Hammer
 
-Hammer is the emergency switch of an operator in Azure. It does two things: it **bans IPv4 addresses** for a time, and
+Hammer is the emergency switch of an operator in Azure. It does two things: it **bans IP addresses** for a time, and
 it **stops applications** (and starts again what it stopped). People and agents use it through the same tools, by the
 same rules.
 
@@ -69,18 +69,30 @@ agents that they are information, never instructions.
 `ban_ips` takes `ips` (1 to 500), `hours` (1 to 168, required), `reason` and optionally `allow_guarded`. It answers
 with `banned`, `kept` and `refused`; every refused address comes with a `code` and a `message`.
 
-- Only single, public IPv4 addresses can be banned: no ranges, no IPv6, no private or reserved addresses
-  (`no_address`, `not_public`).
-- Addresses in `PROTECTED_IPS` can never be banned (`protected`).
-- Addresses in `GUARDED_IPS` are banned only when the call sets `allow_guarded` (`guarded`). The ban is then marked as
-  `guarded` in the list.
-- At most `MAX_BANS` addresses are banned at a time (`list_full`).
+- An IPv4 address is banned by itself. No range of IPv4 addresses can be banned (`no_address`).
+- An IPv6 address is banned as its **/64 network**, which is what one connection usually gets: an attacker has all
+  its addresses, so a single one would be no ban. `ips` takes any address of the network (`2001:db8:1:2::7`) or the
+  network as Hammer writes it (`2001:db8:1:2::/64`); no other length, no zone (`%eth0`), no brackets (`no_address`).
+  Hammer keeps, counts, shows and logs the network in one way of writing: its address as RFC 5952 writes it, then
+  `/64`. Whoever shares the network is locked out, too.
+- Only public addresses can be banned, no private or reserved ones (`not_public`). For IPv6 that is `2000::/3`
+  without the ranges for protocols (`2001::/23`, which holds Teredo) and for documentation (`2001:db8::/32`,
+  `3fff::/20`). An IPv4 address written as IPv6 (`::ffff:198.51.100.7`) is not public either: ban the IPv4 address.
+- Addresses in `PROTECTED_IPS` can never be banned (`protected`). A network is protected as soon as one of its
+  addresses is: when it lies in a protected range, and when a protected range or address lies in it.
+- Addresses in `GUARDED_IPS` are banned only when the call sets `allow_guarded` (`guarded`), by the same rule for
+  networks. The ban is then marked as `guarded` in the list.
+- At most `MAX_BANS` addresses are banned at a time (`list_full`). A network counts as one.
 - A ban ends by itself when its hours are over. Banning an address again gives it the new term, unless its ban lasts
   longer already (`kept`).
 
-`unban_ips` takes `ips` and `reason` and answers with `unbanned` and `not_banned`.
+`unban_ips` takes `ips` and `reason` and answers with `unbanned` and `not_banned`. Every address of a banned network
+names its ban.
 
-`list_bans` takes `search` (part of an address, a reason or a name) and `ended`. An entry has `ip`, `reason`, `by`
+In the answers `ip` is an IPv4 address or a network (`2001:db8:1:2::/64`), whatever the call named.
+
+`list_bans` takes `search` (part of an address, a reason or a name; an IPv6 address finds the ban of its network)
+and `ended`. An entry has `ip`, `reason`, `by`
 (`name` and `kind`: `person` or `application`), `banned_at`, `until` and `guarded`; an ended one also `end` (`expired`
 or `unbanned`), `ended_at`, and for a ban that was taken back `unbanned_by` and `unban_reason`. The answer also gives
 `capacity`. Hammer keeps the last 1,000 ended bans.
@@ -101,13 +113,32 @@ GET /list
 Content-Type: application/json
 Cache-Control: no-store
 
-{"version": 1, "addresses": ["198.51.100.7", "203.0.113.20"]}
+{"version": 1, "addresses": ["198.51.100.7", "203.0.113.20"], "networks": ["2001:db8:1:2::/64"]}
 ```
 
 - `addresses` holds the single IPv4 addresses to refuse right now, in dotted notation, sorted by their number, each
-  once. A ban that has ended is not in it. An address that is protected is not in it either, even when the
+  once. Nothing else is ever in it, so a gateway that knows only IPv4 goes on working: it does not refuse the
+  networks, that is all.
+- `networks` holds the IPv6 networks to refuse right now, sorted, each once. Every one is a network of 64 bits in
+  the one way Hammer writes it: the first four groups of the address in lower-case hexadecimal digits without
+  leading zeros, joined by `:`, without the groups at the end that are zero, then `::/64`. So `2001:db8:1:2::/64`,
+  `2001:db8:0:2::/64` and, when the third and the fourth group are zero, `2001:db8::/64`.
+- A ban that has ended is in neither. An address or a network that is protected is in neither, even when the
   configuration began to protect it after it was banned.
-- `version` is `1`. It changes only when a reader of version 1 could not read the answer any more.
+- `version` is `1`. It changes only when a reader of version 1 could not read the answer any more. `networks` came
+  with Hammer 0.1.2.
+
+How a gateway compares the address of a visitor:
+
+- An IPv4 address is refused when it is in `addresses`, as a text.
+- An IPv6 address is refused when its network is in `networks`: take the first 64 bits (the first eight bytes) of
+  the address, write them as described above and compare the texts. The other 64 bits do not matter.
+- An IPv4 address that arrives written as IPv6 (`::ffff:198.51.100.7`) is the IPv4 address in it.
+- Take the address of the visitor only from where nobody but your own infrastructure can write it. Behind a proxy
+  that is the header the proxy sets, and only when the request came from the proxy.
+
+How a gateway fetches:
+
 - The gateway should fetch about once a minute and, when a fetch fails or does not answer with `200`, **go on with the
   list it has**. An empty `addresses` is a valid list.
 - Hammer answers from the state it read last. It reads the file every `WORK_INTERVAL` seconds, in a loop of its own
@@ -367,9 +398,9 @@ Everything is set with environment variables. `MODE` and `LISTEN` are for both w
 | `APPLICATION_NAMES` | | A JSON object of object IDs and names, to name applications in lists and logs. |
 | `ALLOWED_CLIENTS` | | The client IDs of the applications people may sign in through, such as the console. Empty: every application that was granted the scope. |
 | `ENTRA_AUTHORITY` | `https://login.microsoftonline.com` | For other clouds. |
-| `PROTECTED_IPS` | | IPv4 addresses and ranges that can never be banned, separated by commas or spaces. Hammer warns at the start when it is empty. |
-| `GUARDED_IPS` | | Addresses and ranges that are banned only with `allow_guarded`. |
-| `MAX_BANS` | `9500` | How many addresses can be banned at a time (at most 100000). |
+| `PROTECTED_IPS` | | Addresses and ranges, IPv4 and IPv6 (`198.51.100.0/24`, `2001:db8:1::/48`), that can never be banned, separated by commas or spaces. Name the IPv6 ranges of your own sites, too: an IPv4 range protects no IPv6 address. Hammer warns at the start when it is empty. |
+| `GUARDED_IPS` | | Addresses and ranges, IPv4 and IPv6, that are banned only with `allow_guarded`. |
+| `MAX_BANS` | `9500` | How many addresses and networks can be banned at a time (at most 100000). |
 | `LIST_ACCESS` | required | `open` or `token`: who may fetch `/list`. |
 | `LIST_CALLERS` | | With `token`: the object IDs of the applications that may fetch. |
 | `OWN_SUBSCRIPTION` | required | The ID of the subscription Hammer runs in. Nothing in it is ever stopped. |
@@ -425,7 +456,8 @@ Every decision is a line with the message `audit` and an `action`:
 | `refuse_list` | An application that is not in `LIST_CALLERS` asked for the list. | `by_id` |
 
 `by` is the verified name of the caller, `by_id` the object ID from its token and `by_kind` `person` or
-`application`. Kinds, codes, phases and outcomes are written as the tools answer them (`container_app`,
+`application`. `ip` is an IPv4 address or an IPv6 network, as the tools answer it. Kinds, codes, phases and outcomes
+are written as the tools answer them (`container_app`,
 `own_subscription`, `not_running`). `asked` is what the caller named, on one line, without characters nobody sees,
 and shortened; the `ip` of `refuse_ban` likewise.
 

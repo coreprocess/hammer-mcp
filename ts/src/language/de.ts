@@ -91,7 +91,8 @@ export const de: Texts = {
     ban: {
         title: 'IPs sperren',
         ips: 'IP-Adressen',
-        ipsHint: 'Einzelne IPv4-Adressen, eine pro Zeile, bis zu 500 auf einmal.',
+        ipsHint:
+            'Einzelne IPv4- oder IPv6-Adressen, eine pro Zeile, bis zu 500 auf einmal. Eine IPv6-Adresse wird als ihr /64-Netz gesperrt.',
         hours: 'Stunden',
         hoursHint: 'Nach dieser Zeit endet die Sperre von selbst. Höchstens 168 Stunden, das sind sieben Tage.',
         hammersHint: 'Wo die Adressen gesperrt werden.',
@@ -105,7 +106,7 @@ export const de: Texts = {
                 : `${count} Adressen bleiben gesperrt wie bisher: Die Sperren dauern länger, als es die neue täte.`,
         refused: 'Diese wurden abgelehnt:',
         refusals: {
-            no_address: 'keine einzelne IPv4-Adresse',
+            no_address: 'keine Adresse, die dieser Hammer sperrt',
             not_public: 'eine private oder reservierte Adresse',
             protected: 'geschützt, kann nie gesperrt werden',
             guarded: 'behütet, wird nur ausdrücklich gesperrt',

@@ -1,6 +1,6 @@
 [package]
 name = "hammer"
-description = "Bans IPv4 addresses for a time and stops applications in Azure: one MCP server per tenant, one console for people"
+description = "Bans IP addresses for a time and stops applications in Azure: one MCP server per tenant, one console for people"
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.98"
