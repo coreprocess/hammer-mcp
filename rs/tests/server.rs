@@ -1456,6 +1456,45 @@ async fn a_new_call_stops_what_somebody_started_again() {
     assert_eq!(state["stopped"][&app]["stop"]["reason"], "attack");
 }
 
+#[tokio::test]
+async fn what_hammer_just_told_to_start_is_not_taken_for_stopped() {
+    // an order may take a good while, so that Azure has the time to be late
+    let patience = Patience {
+        settle: 4 * A_WHILE,
+        ..PACE.patience
+    };
+    let patient = Pace { patience, ..PACE };
+    let cloud = Cloud::start().await;
+    let server = Server::paced(&cloud, &[], patient);
+    let web = cloud.things().add(SHOP, Sort::Web, "web");
+    let stop = json!({"resources": [web], "reason": "attack"});
+    server.call("stop", stop.clone()).await;
+    until_it_stands(&server, "web").await;
+    // Azure accepts the order to start and says for a while yet that it stands
+    cloud.things().get(&web).starts_late = Some(A_WHILE);
+    let start = json!({"resources": [web], "reason": "over"});
+    server.call("start", start).await;
+    until("it is told to start", async || {
+        cloud.things().count(&format!("start {web}")) > 0
+    })
+    .await;
+    // a call stops it again before it runs: what Azure says now is not yet what becomes of it
+    let again = server.call("stop", stop).await;
+    assert_eq!(column(&again["accepted"], "name"), ["web"]);
+    tokio::time::sleep(A_WHILE / 4).await;
+    assert_eq!(
+        server.stopped().await,
+        [("web".into(), "stopping".into(), "stopped".into())]
+    );
+    // it runs after all, and Hammer stops it
+    until("it is stopped again", async || {
+        cloud.things().count(&format!("stop {web}")) == 2
+    })
+    .await;
+    until_it_stands(&server, "web").await;
+    assert!(!cloud.things().is_running(&web));
+}
+
 /// Waits until Hammer says that this resource stands, and nothing else is in its list.
 async fn until_it_stands(server: &Server, name: &str) {
     until("it stands", async || {

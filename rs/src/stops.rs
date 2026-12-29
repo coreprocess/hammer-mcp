@@ -9,7 +9,8 @@
 //!   only what it stopped itself. A job somebody suspended before is of this kind: Hammer only ends what it still
 //!   runs.
 //! - `stopping`: it ran, that is written down, and the order to stop is given until Azure says that it stands, but
-//!   not for longer than `Patience::insist`.
+//!   not for longer than `Patience::insist`. Did Hammer tell Azure to start it before (`told_to_start`), Azure may
+//!   say that it stands while it is about to run: then that counts only `Patience::settle` after the call.
 //! - `stopped`: it stood once. From here on Hammer leaves it alone, also when somebody else starts it: only a new
 //!   call stops it again. Could that call not see whether it runs, the entry keeps who stopped it first and notes
 //!   the call beside it (`stop_again`), until a look tells.
@@ -175,6 +176,10 @@ pub struct Stopped {
     /// the resource is seen running.
     #[serde(default)]
     pub stop_again: Option<Order>,
+    /// Hammer told Azure to start it, and nobody saw it run or stand for good since. For a while Azure may still
+    /// say that it stands, although it is about to run.
+    #[serde(default)]
+    pub told_to_start: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -341,6 +346,12 @@ impl Stopped {
             Phase::Pending if stands && runs => Next::Drain,
             Phase::Pending if runs => Next::Remember,
             Phase::Pending => Next::End(Outcome::NotRunning),
+            // Hammer's own order to start may still take effect: what stands now may run in a moment
+            Phase::Stopping
+                if !runs && self.told_to_start && self.stop.at + patience.settle > now =>
+            {
+                Next::Nothing
+            }
             Phase::Stopping if !runs => Next::MarkStopped,
             Phase::Stopping if is_given_up => Next::Nothing,
             Phase::Stopping => Next::Stop,
@@ -426,6 +437,7 @@ impl State {
                         stopped_at: None,
                         start: None,
                         stop_again: None,
+                        told_to_start: false,
                     };
                     self.stopped.insert(resource.id.clone(), entry);
                 }
@@ -520,9 +532,13 @@ impl State {
                 match next {
                     Next::Nothing => break,
                     Next::Start if self.has_to_wait(id, patience, is_running, now) => break,
-                    Next::Start | Next::Drain => {}
+                    Next::Drain => {}
+                    Next::Start => self.set(id, |entry| entry.told_to_start = true),
                     // an order goes to Azure: from now on nobody knows since when it stands
-                    Next::Stop => self.set(id, |entry| entry.stopped_at = None),
+                    Next::Stop => self.set(id, |entry| {
+                        entry.stopped_at = None;
+                        entry.told_to_start = false;
+                    }),
                     Next::Remember => self.set(id, |entry| entry.phase = Phase::Stopping),
                     Next::StopAgain => self.set(id, |entry| {
                         if let Some(wish) = entry.stop_again.take() {
@@ -537,6 +553,7 @@ impl State {
                         entry.stopped_at.get_or_insert(now);
                         if entry.phase == Phase::Stopping {
                             entry.phase = Phase::Stopped;
+                            entry.told_to_start = false;
                         }
                     }),
                     Next::End(outcome) => self.end(id, outcome, now),
@@ -1082,6 +1099,48 @@ mod tests {
         let stands = [("app", Some(Condition::Stopped))];
         assert_eq!(follow_at(&mut state, &stands, later), [Next::MarkStopped]);
         assert_eq!(state.stopped[&id("app")].phase, Phase::Stopped);
+    }
+
+    #[test]
+    fn what_hammer_told_to_start_does_not_stand_at_once() {
+        let stands = [("app", Some(Condition::Stopped))];
+        let runs = [("app", Some(Condition::Running))];
+        let told_to_start = || {
+            let mut state = stopped(&[("app", Kind::ContainerApp)]);
+            state.order_start(&Which::All, &person(), "over", NOW);
+            assert_eq!(follow(&mut state, "app", Condition::Stopped), [Next::Start]);
+            state
+        };
+        let called_at = NOW + MINUTE;
+        let settled_at = called_at + PATIENCE.settle;
+
+        // Azure got the order to start and may still say that it stands: that does not count yet
+        let mut state = told_to_start();
+        order_app(&mut state, None, called_at);
+        assert_eq!(follow_at(&mut state, &stands, called_at), []);
+        let shortly_before = settled_at - Duration::from_secs(1);
+        assert_eq!(follow_at(&mut state, &stands, shortly_before), []);
+        assert_eq!(state.stopped[&id("app")].phase, Phase::Stopping);
+        // the start took effect: it is stopped, and when it stands after that, it stands
+        assert_eq!(follow_at(&mut state, &runs, shortly_before), [Next::Stop]);
+        let next = follow_at(&mut state, &stands, shortly_before);
+        assert_eq!(next, [Next::MarkStopped]);
+        assert_eq!(state.stopped[&id("app")].phase, Phase::Stopped);
+
+        // the start never took effect: after the time an order may take, it stands
+        let mut state = told_to_start();
+        order_app(&mut state, None, called_at);
+        assert_eq!(
+            follow_at(&mut state, &stands, settled_at),
+            [Next::MarkStopped]
+        );
+        // a later start and stop begin anew: nothing is left of the first order to start
+        state.order_start(&Which::All, &person(), "over", settled_at);
+        order_app(&mut state, None, settled_at);
+        assert_eq!(
+            follow_at(&mut state, &stands, settled_at),
+            [Next::MarkStopped]
+        );
     }
 
     #[test]

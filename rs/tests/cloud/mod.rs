@@ -93,6 +93,16 @@ pub struct Thing {
     pub is_hidden: bool,
     /// The list of what a job started goes on at an address that is not of Azure.
     pub leads_away: bool,
+    /// After an order to start it says for so long that it stands, as if nobody had asked. Then it runs.
+    pub starts_late: Option<Duration>,
+    starts_at: Option<Instant>,
+}
+
+impl Thing {
+    /// Whether it runs by now, also when an order to start took its time.
+    fn runs(&self) -> bool {
+        self.is_running || self.starts_at.is_some_and(|at| at <= Instant::now())
+    }
 }
 
 #[derive(Default)]
@@ -138,6 +148,8 @@ impl Things {
             missing: 0,
             is_hidden: false,
             leads_away: false,
+            starts_late: None,
+            starts_at: None,
         };
         self.all.insert(id.clone(), thing);
         id
@@ -148,7 +160,7 @@ impl Things {
     }
 
     pub fn is_running(&self, id: &str) -> bool {
-        self.all[id].is_running
+        self.all[id].runs()
     }
 
     /// How often this was ordered.
@@ -497,7 +509,8 @@ async fn read_thing(
     let is_changing = thing
         .changes_until
         .is_some_and(|until| until > Instant::now());
-    let state = match (thing.sort, is_changing, thing.is_running) {
+    let runs = thing.runs();
+    let state = match (thing.sort, is_changing, runs) {
         (Sort::Job, false, true) => "Ready",
         (Sort::Job, false, false) => "Suspended",
         (_, true, _) => "Progressing",
@@ -510,11 +523,7 @@ async fn read_thing(
         Sort::Function | Sort::Web | Sort::Workflow => json!({"state": state}),
         // the power state is still the old one while it changes
         _ if is_changing => {
-            let old = if thing.is_running {
-                "Stopped"
-            } else {
-                "Running"
-            };
+            let old = if runs { "Stopped" } else { "Running" };
             json!({"powerState": {"code": old}, "provisioningState": "Updating"})
         }
         _ => json!({"powerState": {"code": state}, "provisioningState": "Succeeded"}),
@@ -565,8 +574,18 @@ async fn order(
             .into_response();
     }
     if !thing.is_stubborn {
-        thing.is_running = is_start;
-        thing.changes_until = Some(Instant::now() + UPDATE);
+        let now = Instant::now();
+        match thing.starts_late.filter(|_| is_start && !thing.runs()) {
+            // a second order does not make it later
+            Some(late) => {
+                thing.starts_at.get_or_insert(now + late);
+            }
+            None => {
+                thing.starts_at = None;
+                thing.is_running = is_start;
+                thing.changes_until = Some(now + UPDATE);
+            }
+        }
     }
     things.orders.push(format!("{verb} {id}"));
     StatusCode::ACCEPTED.into_response()

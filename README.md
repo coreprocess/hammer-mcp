@@ -175,7 +175,9 @@ at that moment is left alone: it goes to the history as `not_running` and is not
 first order with its caller and reason stays, and the target is named under `already`. It is a new order, with the
 new caller and reason, for what Hammer stopped and somebody started again (Hammer looks at Azure in the call), for
 what did not stop within 30 minutes, and for what is starting again. What is stopped again is among `accepted`
-with `again: true`.
+with `again: true`. When Hammer told Azure to start something and a call stops it again, Azure may say for a moment
+yet that it stands, although it is about to run. So for three minutes after that call Hammer does not take it for
+stopped; it stops it as soon as it runs, and only what still stands after that time is `stopped`.
 
 When Azure does not say in the call whether something Hammer stopped still stands, nobody knows whether there is
 anything to stop. Then the first order stays as it is, with its caller, reason and time, and the call is noted beside
