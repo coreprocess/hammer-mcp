@@ -83,8 +83,8 @@ fn build(mode: Mode) -> Result<(Router, JoinSet<()>), Failure> {
             if config.sign_in == SignIn::Open {
                 tracing::warn!("SIGN_IN=open: whoever reaches this server may do everything");
             }
-            if config.guard.protected.is_empty() {
-                tracing::warn!("PROTECTED_IPS is empty: every public address can be banned");
+            if let Some(gap) = config.guard.gap() {
+                tracing::warn!("{gap}");
             }
             let state = Arc::new(tenant_state(*config)?);
             tasks.spawn(worker::run(Arc::clone(&state)));

@@ -82,7 +82,25 @@ pub enum Net {
     V6 { address: u128, bits: u8 },
 }
 
+/// Where IPv4 addresses written as IPv6 begin: `::ffff:198.18.0.7`. The older way to write them, `::198.18.0.7`,
+/// begins with nothing but zeros.
+const MAPPED: u128 = 0xffff << 32;
+
 impl Net {
+    pub const fn is_ipv6(&self) -> bool {
+        matches!(self, Self::V6 { .. })
+    }
+
+    /// Whether the range is one of IPv4 addresses written as IPv6. No visitor has such an address, so the range
+    /// would protect nothing; whoever writes it means the IPv4 range. `::` and `::1` are no IPv4 addresses.
+    fn is_ipv4_in_disguise(address: u128, bits: u8) -> bool {
+        let first_96 = address >> 32;
+        let is_within_one = bits >= 96;
+        let is_mapped = first_96 == MAPPED >> 32;
+        let is_compatible = first_96 == 0 && !(bits == 128 && address <= 1);
+        is_within_one && (is_mapped || is_compatible)
+    }
+
     /// Whether the range and the source have an address in common: the range holds the IPv4 address, or it holds
     /// the IPv6 network, or it lies within it.
     pub fn touches(&self, source: Source) -> bool {
@@ -106,8 +124,14 @@ impl FromStr for Net {
 
     fn from_str(text: &str) -> Result<Self, String> {
         let wrong = || format!("'{text}' is no address or range");
+        // the length as CIDR writes it: digits only, and no zero in front
+        let length = |bits: &str| {
+            let is_plain = bits.bytes().all(|digit| digit.is_ascii_digit())
+                && (bits == "0" || !bits.starts_with('0'));
+            bits.parse::<u8>().ok().filter(|_| is_plain)
+        };
         let (address, bits) = match text.trim().split_once('/') {
-            Some((address, bits)) => (address, Some(bits.parse::<u8>().map_err(|_| wrong())?)),
+            Some((address, bits)) => (address, Some(length(bits).ok_or_else(wrong)?)),
             None => (text.trim(), None),
         };
         if let Ok(ip) = address.parse::<Ipv4Addr>() {
@@ -120,9 +144,16 @@ impl FromStr for Net {
         let ip: Ipv6Addr = address.parse().map_err(|_| wrong())?;
         let bits = bits.unwrap_or(128);
         let address = u128::from(ip);
-        (bits <= 128)
-            .then_some(Self::V6 { address, bits })
-            .ok_or_else(wrong)
+        if bits > 128 {
+            return Err(wrong());
+        }
+        if Self::is_ipv4_in_disguise(address, bits) {
+            return Err(format!(
+                "'{text}' is a range of IPv4 addresses written as IPv6, which no visitor has: write the IPv4 range \
+                 itself"
+            ));
+        }
+        Ok(Self::V6 { address, bits })
     }
 }
 
@@ -208,8 +239,46 @@ mod tests {
             "2001:2::%eth0",
             "[2001:2::]",
             "2001:2::/64/64",
+            // the length as CIDR writes it
+            "198.18.0.0/+24",
+            "198.18.0.0/024",
+            "198.18.0.0/ 24",
+            "198.18.0.0/00",
+            "2001:2::/+48",
+            "2001:2::/048",
         ] {
             assert!(wrong.parse::<Net>().is_err(), "{wrong}");
+        }
+        assert!(net("0.0.0.0/0").touches(source("198.18.0.7")));
+        assert!(net("198.18.0.0/8").touches(source("198.18.0.7")));
+    }
+
+    #[test]
+    fn an_ipv4_range_written_as_ipv6_is_refused() {
+        // it would read as a range of IPv6 addresses nobody has, and protect nothing
+        for disguised in [
+            "::ffff:198.18.0.7",
+            "::ffff:198.18.0.0/120",
+            "::ffff:0:0/96",
+            "::ffff:c612:7",
+            "::198.18.0.0/120",
+            "::198.18.0.7",
+            "::/96",
+        ] {
+            let error = disguised.parse::<Net>().expect_err(disguised);
+            assert!(error.contains("write the IPv4 range itself"), "{error}");
+        }
+        // no IPv4 addresses: everything, the address of nobody, this machine, and what holds more than IPv4
+        for other in [
+            "::/0",
+            "::/8",
+            "::",
+            "::1",
+            "::ffff:0:0/95",
+            "::ffff:0:0:0/96",
+            "64:ff9b::/96",
+        ] {
+            assert!(other.parse::<Net>().is_ok(), "{other}");
         }
     }
 
@@ -240,8 +309,8 @@ mod tests {
         // the neighbours on both sides of a range that ends within the first half
         assert!(net("2001:2:0:2::/63").touches(source("2001:2:0:3:1::")));
         assert!(!net("2001:2:0:2::/63").touches(source("2001:2:0:4::")));
-        // no IPv6 range holds an IPv4 address, however it is written
-        for range in ["::/0", "::ffff:198.18.0.7", "::198.18.0.7/128"] {
+        // no IPv6 range holds an IPv4 address
+        for range in ["::/0", "::/8", "2000::/3"] {
             assert!(!net(range).touches(source("198.18.0.7")), "{range}");
         }
     }

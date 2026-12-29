@@ -78,6 +78,7 @@ with `banned`, `kept` and `refused`; every refused address comes with a `code` a
 - Only public addresses can be banned, no private or reserved ones (`not_public`). For IPv6 that is `2000::/3`
   without the ranges for protocols (`2001::/23`, which holds Teredo) and for documentation (`2001:db8::/32`,
   `3fff::/20`). An IPv4 address written as IPv6 (`::ffff:198.51.100.7`) is not public either: ban the IPv4 address.
+  An address of 6to4 (`2002::/16`) is public and can be banned, like any other a visitor may come with.
 - Addresses in `PROTECTED_IPS` can never be banned (`protected`). A network is protected as soon as one of its
   addresses is: when it lies in a protected range, and when a protected range or address lies in it.
 - Addresses in `GUARDED_IPS` are banned only when the call sets `allow_guarded` (`guarded`), by the same rule for
@@ -89,7 +90,13 @@ with `banned`, `kept` and `refused`; every refused address comes with a `code` a
 `unban_ips` takes `ips` and `reason` and answers with `unbanned` and `not_banned`. Every address of a banned network
 names its ban.
 
-In the answers `ip` is an IPv4 address or a network (`2001:db8:1:2::/64`), whatever the call named.
+In `banned`, `kept`, `unbanned` and in the entries of `list_bans`, `ip` is an IPv4 address or a network
+(`2001:db8:1:2::/64`), whatever the call named. `refused` and `not_banned` give back what the call named, on one
+line, without characters nobody sees, and shortened.
+
+**A ban of a network needs a gateway that reads `networks`** (see [The list for the gateway](#the-list-for-the-gateway)).
+A gateway that reads only `addresses` does not refuse it: Hammer keeps and shows the ban, and it has no effect. Hammer
+cannot tell which gateway fetches its list. So teach the gateway `networks` before people and agents are to ban IPv6.
 
 `list_bans` takes `search` (part of an address, a reason or a name; an IPv6 address finds the ban of its network)
 and `ended`. An entry has `ip`, `reason`, `by`
@@ -126,7 +133,8 @@ Cache-Control: no-store
 - A ban that has ended is in neither. An address or a network that is protected is in neither, even when the
   configuration began to protect it after it was banned.
 - `version` is `1`. It changes only when a reader of version 1 could not read the answer any more. `networks` came
-  with Hammer 0.1.2.
+  with Hammer 0.1.2: an older Hammer sends none, which reads as an empty one. A gateway takes the fields it knows
+  and never refuses an answer because of one it does not know.
 
 How a gateway compares the address of a visitor:
 
@@ -134,13 +142,18 @@ How a gateway compares the address of a visitor:
 - An IPv6 address is refused when its network is in `networks`: take the first 64 bits (the first eight bytes) of
   the address, write them as described above and compare the texts. The other 64 bits do not matter.
 - An IPv4 address that arrives written as IPv6 (`::ffff:198.51.100.7`) is the IPv4 address in it.
+- Where a translator between IPv4 and IPv6 stands in front of the gateway (NAT46, SIIT), IPv4 visitors appear with
+  IPv6 addresses that hold theirs in the last 32 bits: under `64:ff9b::/96`, or under a prefix of the operator. Hammer
+  does not ban such addresses as networks; one /64 would be all IPv4 visitors at once. The gateway takes the IPv4
+  address out of them and compares that. An operator with a prefix of its own names it in `PROTECTED_IPS`, so that
+  nobody bans it.
 - Take the address of the visitor only from where nobody but your own infrastructure can write it. Behind a proxy
   that is the header the proxy sets, and only when the request came from the proxy.
 
 How a gateway fetches:
 
 - The gateway should fetch about once a minute and, when a fetch fails or does not answer with `200`, **go on with the
-  list it has**. An empty `addresses` is a valid list.
+  list it has**. An empty `addresses` and an empty `networks` are a valid list.
 - Hammer answers from the state it read last. It reads the file every `WORK_INTERVAL` seconds, in a loop of its own
   that never waits for Azure, so the list keeps being served while the storage or Azure cannot be reached. Only an
   instance that has never read the state answers `503`.
@@ -398,8 +411,8 @@ Everything is set with environment variables. `MODE` and `LISTEN` are for both w
 | `APPLICATION_NAMES` | | A JSON object of object IDs and names, to name applications in lists and logs. |
 | `ALLOWED_CLIENTS` | | The client IDs of the applications people may sign in through, such as the console. Empty: every application that was granted the scope. |
 | `ENTRA_AUTHORITY` | `https://login.microsoftonline.com` | For other clouds. |
-| `PROTECTED_IPS` | | Addresses and ranges, IPv4 and IPv6 (`198.51.100.0/24`, `2001:db8:1::/48`), that can never be banned, separated by commas or spaces. Name the IPv6 ranges of your own sites, too: an IPv4 range protects no IPv6 address. Hammer warns at the start when it is empty. |
-| `GUARDED_IPS` | | Addresses and ranges, IPv4 and IPv6, that are banned only with `allow_guarded`. |
+| `PROTECTED_IPS` | | Addresses and ranges, IPv4 and IPv6 (`198.51.100.0/24`, `2001:db8:1::/48`), that can never be banned, separated by commas or spaces. Name the IPv6 ranges of your own sites, too: an IPv4 range protects no IPv6 address. Hammer warns at the start when it is empty (`PROTECTED_IPS is empty`) and when it names no IPv6 range (`PROTECTED_IPS names no IPv6 range`). An IPv4 range written as IPv6 (`::ffff:198.51.100.0/120`) is refused at the start: it would protect nothing. |
+| `GUARDED_IPS` | | Addresses and ranges, IPv4 and IPv6, that are banned only with `allow_guarded`. Written like `PROTECTED_IPS`. |
 | `MAX_BANS` | `9500` | How many addresses and networks can be banned at a time (at most 100000). |
 | `LIST_ACCESS` | required | `open` or `token`: who may fetch `/list`. |
 | `LIST_CALLERS` | | With `token`: the object IDs of the applications that may fetch. |
@@ -492,6 +505,11 @@ Lines with an `alarm` are what a deployment should alert on:
   file at the same time, also not during an update: stop the old instances before the new ones start. An older
   Hammer writes the file back without what it does not know, and what a newer one noted there is lost; or it
   refuses the file and changes nothing.
+- **Before the update to 0.1.2 or later**, which bans IPv6: teach the gateway to read `networks` (see
+  [The list for the gateway](#the-list-for-the-gateway)); until it does, a ban of an IPv6 network has no effect and
+  Hammer does not notice. Name the IPv6 ranges of your own sites in `PROTECTED_IPS`. And stop the old instances
+  first: the new Hammer writes the file of the state as version 2 with its first change, and a Hammer before 0.1.2
+  refuses that file, so there is no way back to one.
 - **The network** should let only the gateway reach `/list` (with `LIST_ACCESS=open` it must), and only the console
   and the agents reach `/mcp`. Hammer itself needs to reach Microsoft Entra ID (the keys that sign tokens), Azure
   Resource Manager and the storage.

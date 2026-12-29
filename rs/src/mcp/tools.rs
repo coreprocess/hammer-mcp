@@ -118,7 +118,9 @@ pub fn definitions() -> Value {
                 front of the applications fetches the list and refuses these addresses a short time later. An \
                 IPv4 address is banned by itself. An IPv6 address is banned as its /64 network, which is what one \
                 connection usually gets: the answer and the lists then show the network, such as \
-                2001:db8:1:2::/64, and all its addresses are refused. Ban only the source addresses of an attack \
+                2001:db8:1:2::/64, and all its addresses are refused. A network is refused only by a gateway that \
+                reads the networks of the list; whether the gateway here does, the operator knows, and until it \
+                does such a ban is kept and shown without effect. Ban only the source addresses of an attack \
                 you have evidence for: whoever shares a banned address or network, such as everybody in one \
                 office, is locked out too. Banning an address again gives it the new term, unless its ban lasts \
                 longer already. The answer names every address that was refused and why: 'protected' addresses \
@@ -175,7 +177,10 @@ pub fn definitions() -> Value {
                 protects or guards the address now or made the list smaller. {FOREIGN}"
             ),
             with_paging(json!({
-                "search": {"type": "string", "description": "Part of an address, a reason or a name."},
+                "search": {
+                    "type": "string",
+                    "description": "Part of an address, a reason or a name. An IPv6 address finds the ban of its network.",
+                },
                 "ended": {"type": "boolean", "description": "Show the bans that have ended instead."},
             })),
             &[],

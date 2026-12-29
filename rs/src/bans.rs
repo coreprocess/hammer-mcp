@@ -75,6 +75,22 @@ pub struct Guard {
 }
 
 impl Guard {
+    /// What the configuration leaves open without anybody having said so, for a warning at the start. An IPv4
+    /// range protects no IPv6 address: whoever protects sites by their IPv4 addresses alone has not protected
+    /// their IPv6 networks.
+    pub fn gap(&self) -> Option<&'static str> {
+        if self.protected.is_empty() {
+            return Some("PROTECTED_IPS is empty: every public address can be banned");
+        }
+        if !self.protected.iter().any(Net::is_ipv6) {
+            return Some(
+                "PROTECTED_IPS names no IPv6 range: every public IPv6 network can be banned, also those of the \
+                 sites whose IPv4 addresses are protected",
+            );
+        }
+        None
+    }
+
     /// A network is protected as soon as one of its addresses is.
     fn protects(&self, ip: Source) -> bool {
         self.protected.iter().any(|net| net.touches(ip))
@@ -447,6 +463,21 @@ mod tests {
             ]
         );
         assert_eq!(state.bans[&ip("198.18.0.1")].until, START + HOUR * 24);
+    }
+
+    #[test]
+    fn a_guard_without_ipv6_says_so() {
+        let with = |protected: &[&str]| Guard {
+            protected: nets(protected),
+            guarded: nets(&["2001:2:0:99::/64"]),
+            max_bans: 3,
+        };
+        let gap = |protected: &[&str]| with(protected).gap().unwrap_or_default();
+        assert!(gap(&[]).contains("PROTECTED_IPS is empty"));
+        // what is guarded is not protected
+        assert!(gap(&["198.18.5.0/24", "198.18.6.1"]).contains("no IPv6 range"));
+        assert_eq!(with(&["198.18.5.0/24", "2001:2:0:50::/60"]).gap(), None);
+        assert_eq!(with(&["2001:2:0:50::1"]).gap(), None);
     }
 
     #[test]
