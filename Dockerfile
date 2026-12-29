@@ -2,7 +2,7 @@
 #   docker build -t hammer .
 #
 # The versions match toolchain.env. Every base image is pinned to its digest; a new version brings a new digest.
-FROM node:24.14.1-bookworm-slim@sha256:b506e7321f176aae77317f99d67a24b272c1f09f1d10f1761f2773447d8da26c AS web
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS web
 WORKDIR /src/ts
 # Corepack takes the version of pnpm and its checksum from package.json and refuses anything else.
 COPY ts/package.json ts/pnpm-lock.yaml ./
