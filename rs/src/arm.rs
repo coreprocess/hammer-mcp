@@ -24,13 +24,17 @@ const MAX_ERROR: usize = 300;
 const MAX_EXECUTION_PAGES: usize = 20;
 
 /// Everything of the kinds Hammer can stop. Logic apps look like function apps and are left alone.
+///
+/// `kind` is a word of the query language (`join kind=…`): as the name of a column that is given a value it stands
+/// in brackets, or the graph refuses the whole query. The tests cannot tell what the graph understands; `tests/azure.rs`
+/// asks it.
 const QUERY: &str = "resources
 | where type in~ ('microsoft.app/containerapps', 'microsoft.app/jobs', 'microsoft.containerservice/managedclusters')
     or (type =~ 'microsoft.web/sites' and kind !contains 'workflowapp')
 | join kind=leftouter (resourcecontainers
     | where type =~ 'microsoft.resources/subscriptions'
     | project subscriptionId, subscription = name) on subscriptionId
-| project id = tolower(id), type = tolower(type), kind = tolower(kind),
+| project id = tolower(id), type = tolower(type), ['kind'] = tolower(kind),
     subscription = iff(isempty(subscription), subscriptionId, subscription)
 | order by id asc";
 
@@ -85,10 +89,13 @@ struct Pretended {
     is_running: bool,
 }
 
+/// The version of the API for a kind. Azure answers a version only once it is rolled out, which can be long after
+/// its description is published, and it refuses one it does not know yet with `400`. So a version stands here only
+/// after Azure answered it (`tests/azure.rs`), never because it is the newest one described.
 const fn version(kind: Kind) -> &'static str {
     match kind {
         Kind::ContainerApp | Kind::Job => "2026-07-01",
-        Kind::FunctionApp | Kind::WebApp => "2026-09-01",
+        Kind::FunctionApp | Kind::WebApp => "2025-03-01",
         Kind::Cluster => "2026-10-01",
     }
 }
@@ -432,6 +439,13 @@ mod tests {
                 "{kind:?} {resource}"
             );
         }
+    }
+
+    #[test]
+    fn the_query_names_the_column_kind_in_brackets() {
+        // the graph refuses `kind = …`: "kind" is a word of its language, to be read or to stand in brackets
+        assert!(QUERY.contains("['kind'] = tolower(kind)"));
+        assert!(!QUERY.contains(" kind = "));
     }
 
     #[test]
