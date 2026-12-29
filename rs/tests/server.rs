@@ -911,6 +911,11 @@ async fn an_ipv6_address_is_banned_as_its_network() {
         json!({"how": "expired"})
     );
     assert_eq!(server.list().await.len(), 3);
+    // the worker writes its line once the file is written
+    until("the end is in the log", async || {
+        !log.audit("expire").is_empty()
+    })
+    .await;
     assert_eq!(
         column(&json!(log.audit("expire")), "ip"),
         ["2001:2:0:9::/64"]
