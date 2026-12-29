@@ -11,12 +11,15 @@ use std::{
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{Request, header},
+    http::{HeaderMap, Request, header},
 };
 use cloud::{APPLICATION, AUDIENCE, Cloud, Sort, TENANT, VOUCHING, forged, parts};
 use hammer::{
+    AppState,
     config::{Config, Mode, Pace, Place},
     console::ConsoleState,
+    deadline::Deadline,
+    mcp::tools,
     serve::{console_state, tenant_state},
     stops::Patience,
     worker,
@@ -65,6 +68,7 @@ fn lookup<'a>(
 
 struct Server {
     cloud: Arc<Cloud>,
+    state: Arc<AppState>,
     app: Router,
     /// Ends with the server.
     _tasks: JoinSet<()>,
@@ -119,7 +123,8 @@ impl Server {
         tasks.spawn(worker::run(Arc::clone(&state)));
         Self {
             cloud: Arc::clone(cloud),
-            app: hammer::tenant(state),
+            app: hammer::tenant(Arc::clone(&state)),
+            state,
             _tasks: tasks,
         }
     }
@@ -982,6 +987,53 @@ async fn a_change_that_is_found_done_still_tells_what_it_did() {
 }
 
 #[tokio::test]
+async fn a_call_that_did_not_get_to_write_in_time_gives_up() {
+    let (log, _collecting) = Log::collect();
+    let server = Server::start().await;
+    let cloud = &server.cloud;
+    server.call("ban_ips", ban(&["198.18.5.1"])).await;
+    // the storage is slow, and a second call waits behind the first one
+    let written = {
+        let mut blob = cloud.blob();
+        blob.slow_answers = Some(A_WHILE);
+        blob.writes
+    };
+    let first = server.call("ban_ips", ban(&["198.18.5.2"]));
+    let second = async {
+        until("the first one writes", async || {
+            cloud.blob().writes > written
+        })
+        .await;
+        let token = cloud.person(|_| {});
+        let mut headers = HeaderMap::new();
+        let token = format!("Bearer {token}").parse().expect("a header");
+        headers.insert(header::AUTHORIZATION, token);
+        let who = server.state.authenticator.identify(&headers).await;
+        let who = who.expect("a person");
+        let tool = tools::find("ban_ips").expect("a tool");
+        // its caller is told that it failed long before the storage is free again
+        let deadline = Deadline::after(A_WHILE / 4);
+        let arguments = ban(&["198.18.5.3"]);
+        tools::call(&server.state, &who, tool, arguments, deadline).await
+    };
+    let (first, second) = tokio::join!(first, second);
+    assert_eq!(texts(&first["banned"]), ["198.18.5.2"]);
+    let given_up = second.expect_err("it was too late");
+    assert_eq!(given_up.status, 503);
+    assert!(
+        given_up.message.contains("Nothing was changed"),
+        "{}",
+        given_up.message
+    );
+    // nothing of it happens later, and nothing says that it did
+    cloud.blob().slow_answers = None;
+    tokio::time::sleep(A_WHILE).await;
+    assert_eq!(server.list().await, ["198.18.5.1", "198.18.5.2"]);
+    assert_eq!(cloud.blob().writes, written + 1);
+    assert_eq!(log.audit("ban").len(), 2);
+}
+
+#[tokio::test]
 async fn the_gateway_fetches_the_list() {
     let cloud = Cloud::start().await;
     let open = Server::beside(&cloud, &[]);
@@ -1404,6 +1456,45 @@ async fn a_new_call_stops_what_somebody_started_again() {
     assert_eq!(state["stopped"][&app]["stop"]["reason"], "attack");
 }
 
+#[tokio::test]
+async fn what_hammer_just_told_to_start_is_not_taken_for_stopped() {
+    // an order may take a good while, so that Azure has the time to be late
+    let patience = Patience {
+        settle: 4 * A_WHILE,
+        ..PACE.patience
+    };
+    let patient = Pace { patience, ..PACE };
+    let cloud = Cloud::start().await;
+    let server = Server::paced(&cloud, &[], patient);
+    let web = cloud.things().add(SHOP, Sort::Web, "web");
+    let stop = json!({"resources": [web], "reason": "attack"});
+    server.call("stop", stop.clone()).await;
+    until_it_stands(&server, "web").await;
+    // Azure accepts the order to start and says for a while yet that it stands
+    cloud.things().get(&web).starts_late = Some(A_WHILE);
+    let start = json!({"resources": [web], "reason": "over"});
+    server.call("start", start).await;
+    until("it is told to start", async || {
+        cloud.things().count(&format!("start {web}")) > 0
+    })
+    .await;
+    // a call stops it again before it runs: what Azure says now is not yet what becomes of it
+    let again = server.call("stop", stop).await;
+    assert_eq!(column(&again["accepted"], "name"), ["web"]);
+    tokio::time::sleep(A_WHILE / 4).await;
+    assert_eq!(
+        server.stopped().await,
+        [("web".into(), "stopping".into(), "stopped".into())]
+    );
+    // it runs after all, and Hammer stops it
+    until("it is stopped again", async || {
+        cloud.things().count(&format!("stop {web}")) == 2
+    })
+    .await;
+    until_it_stands(&server, "web").await;
+    assert!(!cloud.things().is_running(&web));
+}
+
 /// Waits until Hammer says that this resource stands, and nothing else is in its list.
 async fn until_it_stands(server: &Server, name: &str) {
     until("it stands", async || {
@@ -1452,18 +1543,20 @@ async fn a_new_call_does_not_wait_for_the_pause_between_orders() {
 async fn a_look_from_before_a_call_does_not_decide_about_it() {
     let server = Server::start().await;
     let cloud = &server.cloud;
+    // the call arrives at another instance than the one whose round waits: no clock is shared between them
+    let other = Server::beside(cloud, &[]);
     let web = cloud.things().add(SHOP, Sort::Web, "web");
     cloud.things().add(SHOP, Sort::App, "slow");
     let all = json!({"subscriptions": [SHOP], "reason": "attack"});
     server.call("stop", all).await;
-    until("both stand", async || {
+    let both_stand = async || {
         let stopped = server.stopped().await;
         let stand =
             |(_, phase, azure): &(String, String, String)| phase == "stopped" && azure == "stopped";
         stopped.len() == 2 && stopped.iter().all(stand)
-    })
-    .await;
-    // Azure is slow with one of them now: a round of the worker waits for it and has seen the other one stand
+    };
+    until("both stand", both_stand).await;
+    // Azure is slow with one of them now: the rounds of the workers wait for it and have seen the other one stand
     cloud.things().slow = Some(("/slow".into(), 4 * A_WHILE));
     let round_waits = || {
         let things = cloud.things();
@@ -1474,16 +1567,18 @@ async fn a_look_from_before_a_call_does_not_decide_about_it() {
     // meanwhile somebody starts the other one, and a call stops it again
     cloud.things().get(&web).is_running = true;
     let again = json!({"resources": [web], "reason": "it is back"});
-    let again = server.call("stop", again).await;
+    let again = other.call("stop", again).await;
     assert_eq!(again["accepted"][0]["again"], true);
     assert!(round_waits());
     cloud.things().slow = None;
-    // what that round saw is older than the call: it must not say that the order is carried out
+    // what those rounds saw is from before the call: they must not say that the order is carried out
     until("it is stopped again", async || {
         !cloud.things().is_running(&web)
     })
     .await;
-    assert_eq!(cloud.things().count(&format!("stop {web}")), 2);
+    // each instance remembers by itself what it told Azure, so both may have given the new order
+    assert!(cloud.things().count(&format!("stop {web}")) >= 2);
+    until("both stand again", both_stand).await;
 }
 
 #[tokio::test]

@@ -1,9 +1,10 @@
 name: Release
 
 # Builds the image of a version. Only a tag `v<major>.<minor>.<patch>` whose commit is on `main` is released, and
-# only after the checks of CI passed for it. The check of the tag guards against a slip; who may release is decided
-# by the environment `release` of the repository, which the job that publishes waits for. Every action is pinned to
-# a commit; the comment names its version.
+# only after the checks of CI passed for it. The check of the tag guards against a slip, and so does the environment
+# `release` of the repository, which the job that publishes waits for. Its rules bind only a job that names it: who
+# can release is decided by who may write to the repository (see PROJECT.md). Every action is pinned to a commit;
+# the comment names its version.
 on:
   push:
     tags: [ "v[0-9]+.[0-9]+.[0-9]+" ]

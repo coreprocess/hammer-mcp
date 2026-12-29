@@ -134,9 +134,12 @@ Hammer stops and starts:
 | `cluster` | AKS cluster | `stop` | `start` |
 
 A job counts as stopped only when it is suspended and none of its executions runs any more; until then the order
-that ends them is given again. A job that somebody suspended before the call is not Hammer's to resume: Hammer ends
-what it still runs, for at most 30 minutes, the entry stays `pending` meanwhile and then goes to the history as
-`not_running`. Logic Apps (Standard) are left out, and so are deployment slots.
+that ends them is given again. A job that somebody suspended before the call is not Hammer's to resume: Hammer only ends
+what it still runs, and the entry stays `pending` meanwhile. Once nothing of it runs any more, the entry goes to the
+history as `not_running`. The order that ends the executions is given for at most 30 minutes after the call. What
+still runs then is left to end by itself, and the entry stays `pending` until it has, or until somebody calls
+`stop` for the job again (Hammer tries anew) or `start` (the entry ends as `cancelled`). Logic Apps (Standard) are
+left out, and so are deployment slots.
 
 **Targets.** `list_targets` shows the subscriptions the identity can see and Hammer may stop something in, with the
 number of resources of each kind; with `subscription` it lists the resources of that one with their IDs. `stop` takes
@@ -175,7 +178,9 @@ at that moment is left alone: it goes to the history as `not_running` and is not
 first order with its caller and reason stays, and the target is named under `already`. It is a new order, with the
 new caller and reason, for what Hammer stopped and somebody started again (Hammer looks at Azure in the call), for
 what did not stop within 30 minutes, and for what is starting again. What is stopped again is among `accepted`
-with `again: true`.
+with `again: true`. When Hammer told Azure to start something and a call stops it again, Azure may say for a moment
+yet that it stands, although it is about to run. So for three minutes after that call Hammer does not take it for
+stopped; it stops it as soon as it runs, and only what still stands after that time is `stopped`.
 
 When Azure does not say in the call whether something Hammer stopped still stands, nobody knows whether there is
 anything to stop. Then the first order stays as it is, with its caller, reason and time, and the call is noted beside
@@ -184,8 +189,8 @@ running, the noted call becomes the order and Azure is told to stop it. When the
 dropped and nothing changes. When nobody sees it within 30 minutes, the note is dropped with the alarm `unseen`, and
 nothing is stopped later on the strength of that call.
 
-What the worker sees counts only for orders that are older than its look: a call that comes while Azure is being
-asked waits for the next look.
+What the worker sees counts only for the calls it knew when it began to look: a call that comes while Azure is
+being asked waits for the next look. The clocks of the instances play no part in that.
 
 **Hammer never starts anything by itself**, and by itself it never stops something a second time. When somebody
 starts a stopped resource in Azure, `list_stopped` shows it with `runs_again: true`, and the log gets one line with
@@ -236,8 +241,11 @@ it in a file on its disk.
 - Hammer writes first and acts then, so an instance that stops in the middle leaves nothing another one cannot finish.
 - When the storage does not say whether it wrote, Hammer reads the file to find out and makes the change again if
   need be. Only when it cannot read either, the caller is told that it is unclear whether the change was saved.
-- A call that has begun is brought to its end, with its lines in the log, also when the caller hangs up or stops
-  waiting for the answer.
+- A call that has begun to write is brought to its end, with its lines in the log, also when the caller hangs up
+  or stops waiting for the answer. A call that has not begun to write 60 seconds after its request came, because
+  the storage is slow or other calls are ahead of it, gives up and changes nothing: no call takes effect minutes
+  after it failed. So a call that ended without a result (`503`, or a connection that broke) may have been carried
+  out or not; look at `list_bans` or `list_stopped` before repeating it.
 - An instance that starts without a file begins with an empty state and says so in its log; otherwise it logs how
   many bans and stopped resources it read. A file that vanishes later is an error, not an empty state: the instance
   keeps serving the list it knows, refuses every change and writes the alarm `store`, until the file is back or the
@@ -245,7 +253,8 @@ it in a file on its disk.
 - The log is the second copy: every decision is a line (see [Logs and alarms](#logs-and-alarms)). Whoever loses the
   file finds there what Hammer stopped. A blob container with versioning keeps older versions of the file.
 
-The file belongs to Hammer. A newer version reads what an older one wrote.
+The file belongs to Hammer. A newer version reads what an older one wrote. The other way round does not hold, so
+instances of different versions do not share a file (see [Operation](#operation)).
 
 ## Sign-in
 
@@ -447,13 +456,18 @@ Lines with an `alarm` are what a deployment should alert on:
 - **Health:** `GET /healthz` answers `200` while the process answers. Trouble with the storage or with Azure is not
   mended by a restart; the alarms tell about it.
 - **Several instances** of a Hammer may run at once; they coordinate through the file of the state alone. Each one
-  looks at Azure by itself.
+  looks at Azure by itself. All of them run the same version. Never let an older and a newer Hammer work on one
+  file at the same time, also not during an update: stop the old instances before the new ones start. An older
+  Hammer writes the file back without what it does not know, and what a newer one noted there is lost; or it
+  refuses the file and changes nothing.
 - **The network** should let only the gateway reach `/list` (with `LIST_ACCESS=open` it must), and only the console
   and the agents reach `/mcp`. Hammer itself needs to reach Microsoft Entra ID (the keys that sign tokens), Azure
   Resource Manager and the storage.
-- **Requests** are limited to 64 KB and to 60 seconds; one that takes longer is answered with `503`. A client has
-  30 seconds to send the head of a request; a connection that takes longer, or that waits so long for its next
-  request, is closed. The console waits 30 seconds for a Hammer and reads at most 4 MB of its answer.
+- **Requests** are limited to 64 KB and to 60 seconds; one that takes longer is answered with `503`, and after
+  such an answer the lists tell whether the call was carried out (see [The state](#the-state)). Hammer and the
+  console speak HTTP/1.1 only. A client has 30 seconds to send the head of a request; a connection that takes
+  longer, or that waits so long for its next request, is closed. The console waits 30 seconds for a Hammer and
+  reads at most 4 MB of its answer.
 - **For browsers,** every answer carries `X-Content-Type-Options: nosniff`. Every answer of the console, its pages
   as well as `/config.json` and `/api`, carries a content security policy that lets a page load scripts only from the
   console and talk only to the console and to the sign-in; `/config.json` and `/api` are never cached.

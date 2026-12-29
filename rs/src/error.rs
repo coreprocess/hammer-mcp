@@ -56,6 +56,10 @@ impl From<StoreError> for ApiError {
                 "Hammer does not know whether this was saved: its memory did not answer. Look at the list before \
                  you repeat it."
             }
+            StoreError::Late => {
+                "Hammer's memory was too slow, and this call was given up before anything was written. Nothing \
+                 was changed."
+            }
             _ => "Hammer cannot reach its memory at the moment. Nothing was changed.",
         };
         Self::new(StatusCode::SERVICE_UNAVAILABLE, message)

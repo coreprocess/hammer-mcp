@@ -73,7 +73,9 @@ git describe --tags --candidates=100 --match='v[0-9]*' --abbrev=4
 
 Pushing a tag triggers the release pipeline. It releases only a tag of exactly this form whose commit is on `main`, and only after the checks of CI passed for that commit; then it builds the image `ghcr.io/coreprocess/hammer-mcp` with the tags `<major>.<minor>.<patch>` and `<major>.<minor>` and attests where it was built. The server logs its version.
 
-The check in the pipeline guards against a slip, such as a tag on a branch. Who may release is decided at the repository, not in the workflow: the job that publishes the image runs in the environment `release`, whose protection rules (required reviewers, and version tags as the only refs that may deploy to it) hold it back until they are met, and a tag ruleset lets only the [maintainers](MAINTAINERS.md) create, move or delete tags `v*`. Both are settings of the repository; a fork or a copy of it has to set them up again.
+The check in the pipeline guards against a slip, such as a tag on a branch. Two settings of the repository guard further: the job that publishes the image runs in the environment `release`, whose protection rules (required reviewers, and version tags as the only refs that may deploy to it) hold that job back until they are met, and a tag ruleset lets only the [maintainers](MAINTAINERS.md) create, move or delete tags `v*`. A fork or a copy of the repository has to set both up again.
+
+Neither setting decides who can publish an image. The environment binds only a workflow that names it, and whoever may write to the repository can add or change a workflow that publishes without it. So write access to the repository is what decides: it is given as carefully as the right to release. The settings make sure that a release does not happen by accident and not unseen, and the attestation of an image names the workflow and the ref it was built from.
 
 A tag of an image can be moved; its digest cannot. Consuming projects pin the image by digest (`ghcr.io/coreprocess/hammer-mcp@sha256:…`) and note the version beside it.
 
@@ -121,4 +123,4 @@ Coding standards for AI agents live in [`AGENTS.md`](./AGENTS.md); reusable agen
 
 ### Release pipeline
 
-[`.github/workflows/release.yml`](./.github/workflows/release.yml) runs on every pushed version tag and publishes the image (linux/amd64) to GitHub Container Registry, with SBOM and build provenance. The publishing job waits for the environment `release`.
+[`.github/workflows/release.yml`](./.github/workflows/release.yml) runs on every pushed version tag and publishes the image (linux/amd64) to GitHub Container Registry, with SBOM and build provenance. The publishing job waits for the environment `release`; what that does and does not protect is said under [Version tags](#version-tags).

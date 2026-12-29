@@ -20,7 +20,7 @@ use crate::{
     arm::{Act, ArmError},
     audit,
     state::State,
-    stops::{Condition, Kind, Next, Outcome, Phase, Step, Unmet, subscription_of},
+    stops::{Condition, Kind, Next, Orders, Outcome, Phase, Step, Unmet, subscription_of},
     store::{StoreError, sleep_unless},
 };
 
@@ -60,8 +60,8 @@ pub struct Worker {
 struct Course {
     /// When everything was looked at last.
     looked_at: Option<Instant>,
-    /// Which order each resource got last, and when.
-    ordered: BTreeMap<String, (Act, OffsetDateTime)>,
+    /// Which order each resource got last, when, and for which calls.
+    ordered: BTreeMap<String, (Act, Instant, Orders)>,
     /// What was told about already: what runs again, and what does not get on.
     runs_again: BTreeSet<String>,
     stuck: BTreeSet<String>,
@@ -80,14 +80,14 @@ impl Course {
         until.is_some_and(|until| *until > Instant::now())
     }
 
-    /// Whether Azure got this order a moment ago, for the same call: then it is not given again yet. An order that
+    /// Whether Azure got this order a moment ago, for the same calls: then it is not given again yet. An order that
     /// was given before the last call about the resource belongs to an earlier matter and does not hold this one
     /// up.
     fn is_repeated(&self, step: &Step, act: Act, repeat: Duration) -> bool {
-        let Some((last, at)) = self.ordered.get(&step.id) else {
+        let Some((last, at, orders)) = self.ordered.get(&step.id) else {
             return false;
         };
-        *last == act && *at >= step.ordered_at && OffsetDateTime::now_utc() - *at < repeat
+        *last == act && *orders == step.orders && at.elapsed() < repeat
     }
 
     /// Azure limits the requests of each subscription by itself, so the others go on.
@@ -201,11 +201,10 @@ async fn carry_out(app: &Arc<AppState>) {
 
 async fn round(app: &Arc<AppState>, course: &mut Course) -> Result<(), RoundError> {
     let pace = app.config.pace;
-    // Taken before the looks: what is ordered from here on is newer than what they show, and waits for the next
-    // round.
     let now = OffsetDateTime::now_utc();
-    let state = app.keeper.current().await?;
-    if state.stopped.is_empty() {
+    // What is ordered from here on may be newer than what the looks show: `follow` leaves it to the next round.
+    let began = app.keeper.current().await?;
+    if began.stopped.is_empty() {
         *course = Course {
             fails_since: course.fails_since,
             ..Course::default()
@@ -214,16 +213,16 @@ async fn round(app: &Arc<AppState>, course: &mut Course) -> Result<(), RoundErro
         return Ok(());
     }
     let is_due = course.looked_at.is_none_or(|at| at.elapsed() >= pace.idle);
-    if !state.is_moving() && !is_due {
+    if !began.is_moving() && !is_due {
         return Ok(());
     }
-    let looks = look(app, &state, course).await?;
+    let looks = look(app, &began, course).await?;
     course.looked_at = Some(Instant::now());
     let steps = app
         .keeper
         .change(|state| {
             let limits = &app.config.limits;
-            Ok::<_, StoreError>(state.follow(&looks, limits, pace.patience, now))
+            Ok::<_, StoreError>(state.follow(&began, &looks, limits, pace.patience, now))
         })
         .await?;
     act(app, &steps, &looks, course).await?;
@@ -390,19 +389,19 @@ async fn act(
         if course.is_busy(id) {
             continue;
         }
-        orders.push((id.clone(), *kind, act));
+        orders.push((id.clone(), *kind, act, step.orders.clone()));
     }
     for some in orders.chunks(AT_ONCE) {
         let mut tasks = JoinSet::new();
-        for (id, kind, act) in some.iter().cloned() {
+        for (id, kind, act, orders) in some.iter().cloned() {
             let app = Arc::clone(app);
             tasks.spawn(async move {
                 let ordered = app.arm.act(&id, kind, act).await;
-                (id, act, ordered)
+                (id, act, orders, ordered)
             });
         }
         while let Some(joined) = tasks.join_next().await {
-            let (id, act, ordered) = joined?;
+            let (id, act, orders, ordered) = joined?;
             let (resource, action) = (id.as_str(), act.name());
             match ordered {
                 Ok(()) => tracing::info!(action, resource, "audit"),
@@ -419,7 +418,7 @@ async fn act(
                     }
                 }
             }
-            course.ordered.insert(id, (act, OffsetDateTime::now_utc()));
+            course.ordered.insert(id, (act, Instant::now(), orders));
         }
     }
     Ok(())

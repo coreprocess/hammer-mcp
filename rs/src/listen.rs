@@ -1,16 +1,16 @@
 //! Accepts connections and serves them.
 //!
 //! `axum::serve` gives a client all the time it wants to send the head of a request, so somebody who never
-//! finishes one keeps a connection for good. Here the head has a limit, also the first one of a connection, by which
-//! the kind of HTTP is told.
+//! finishes one keeps a connection for good. Here the head has a limit. Only HTTP/1 is spoken: HTTP/2 has no such
+//! limit, and what stands in front of Hammer does not need it.
 
 use std::{io, pin::pin, time::Duration};
 
 use axum::{Router, body::Body, extract::Request};
-use hyper::body::Incoming;
+use hyper::{body::Incoming, server::conn::http1::Builder};
 use hyper_util::{
-    rt::{TokioExecutor, TokioIo, TokioTimer},
-    server::{conn::auto::Builder, graceful::GracefulShutdown},
+    rt::{TokioIo, TokioTimer},
+    server::graceful::GracefulShutdown,
     service::TowerToHyperService,
 };
 use tokio::net::TcpListener;
@@ -27,12 +27,10 @@ pub async fn serve(
     head_takes: Duration,
     over: impl Future<Output = ()>,
 ) {
-    let mut builder = Builder::new(TokioExecutor::new());
+    let mut builder = Builder::new();
     builder
-        .http1()
         .timer(TokioTimer::new())
         .header_read_timeout(head_takes);
-    builder.http2().timer(TokioTimer::new());
     let open = GracefulShutdown::new();
     let mut over = pin!(over);
     loop {
@@ -52,7 +50,7 @@ pub async fn serve(
         let with_body = |request: Request<Incoming>| request.map(Body::new);
         let service = TowerToHyperService::new(app.clone().map_request(with_body));
         let connection = builder.serve_connection(TokioIo::new(stream), service);
-        let connection = open.watch(connection.into_owned());
+        let connection = open.watch(connection);
         tokio::spawn(async move {
             if let Err(error) = connection.await {
                 tracing::debug!(%error, "a connection ended early");
@@ -126,6 +124,18 @@ mod tests {
         let whole = exchange(address, "GET /slow HTTP/1.1\r\nHost: here\r\n\r\n").await;
         assert!(whole.starts_with("HTTP/1.1 200"), "{whole}");
         assert!(whole.ends_with("done"), "{whole}");
+    }
+
+    #[tokio::test]
+    async fn http2_is_not_spoken() {
+        let (address, _stop, _server) = start().await;
+        // what a client sends that takes HTTP/2 for granted: the preface and its settings, and then nothing
+        let preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\u{4}\0\0\0\0\0";
+        // the server says nothing, not even its own settings, and closes the connection
+        assert_eq!(exchange(address, preface).await, "");
+        // the beginning of a preface is a request no server of HTTP/1 understands
+        let refused = exchange(address, "PRI * HTTP/2.0\r\n").await;
+        assert!(refused.starts_with("HTTP/1.1 400"), "{refused:?}");
     }
 
     #[tokio::test]

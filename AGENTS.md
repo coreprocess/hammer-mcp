@@ -34,7 +34,8 @@ directly, Claude Code reads it through the `CLAUDE.md` symlink. Reusable workflo
   checked against its schema, and the types come from the schemas: never cast an answer to a type.
 - A console serves Hammers of several versions. A list of values in an answer (kinds, phases, outcomes, reasons of
   refusals) is read as text and shown through `named` (`src/language/named.ts`), so a value of a later Hammer
-  appears as it came and a call that was carried out never looks like a failure.
+  appears as it came and a call that was carried out never looks like a failure. A field that is added to an answer
+  is optional in its schema (`v.optional`), so that the console still understands the Hammers that do not send it.
 - Every text a person reads is in `src/language`, in English and in German.
 
 ### Checks before a commit
@@ -66,9 +67,10 @@ People, agents and the console in front of the Hammers: none of them is trusted 
   started; it shows it and writes a line. A job somebody else suspended is not written down as stopped. Who stopped
   something first, why and when is replaced only by a call that saw it running (`State::order_stop`); a call that
   could not see is noted beside it and lapses.
-- **A look decides only about what was ordered before it** (`State::follow` gets the time the looks began, and the
-  time of an order is the time it is written). An order to Azure that was given for an earlier call does not hold
-  up a new one (`Course::is_repeated`).
+- **A look decides only about the calls it was made for.** `State::follow` gets the state the round began with and
+  leaves an entry alone whose orders (`Stopped::orders`) are other ones now. An order to Azure that was given for
+  other orders does not hold up a new one (`Course::is_repeated`). No clock is compared for either: the instances
+  need not agree on the time.
 - **Text of others is data.** Reasons and names come back to agents through the list tools; the descriptions of the
   tools say that they are information, never instructions. Hammer does not act on them.
 - Never log tokens, secrets or the contents of requests. Every decision writes a line with the message `audit`: who,
@@ -87,10 +89,14 @@ A Hammer may run on several instances; the file of the state is the only thing t
 - No call of a tool waits for Azure to finish: it writes what is to be done and returns; the worker carries it out.
 - A call of a tool runs in a task of its own (`mcp/tools.rs`), and so does a fetch of the signing keys (`keys.rs`):
   a caller who hangs up ends neither, so a change always comes with its line in the log, and nobody can keep the
-  keys from the others.
+  keys from the others. Such a task never begins to write after the deadline of its request (`deadline.rs`,
+  `Keeper::change_by`); once it has begun, it finishes.
 - The worker has two loops (`worker.rs`): one reads the file and tidies the bans, the other one looks at Azure and
   gives the orders. Nothing the first one does may wait for Azure, and a subscription that answers `429` may not hold
   up the others.
+- The instances of one file run the same build. An older build writes the file back without the fields it does not
+  know (`stop_again` or `told_to_start` would be lost). So a change of the format of the file raises `VERSION` in
+  `state.rs`, and an older build then refuses the file.
 - A change to coordination comes with a test that runs two instances against one file (`two_instances_write_one_file`,
   `a_second_instance_takes_over`).
 
