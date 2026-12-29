@@ -2,7 +2,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    net::Ipv4Addr,
     time::Duration,
 };
 
@@ -17,6 +16,7 @@ use crate::{
     bans::{self, Ban, Banned, End, PastBan, Unbanned, Wish},
     deadline::Deadline,
     error::{ApiError, ApiResult},
+    net::Source,
     state::{Caller, CallerKind, State, one_line, refused_text},
     stops::{
         Condition, Kind, Order, Outcome, PastStop, Phase, Refusal, Resource, StartOrdered,
@@ -79,7 +79,7 @@ impl Paging {
     }
 }
 
-fn audit_ban(action: &str, caller: &Caller, ip: Ipv4Addr, hours: Option<u32>) {
+fn audit_ban(action: &str, caller: &Caller, ip: Source, hours: Option<u32>) {
     let Caller { id, name, kind } = caller;
     let by_kind = audit::name(kind);
     tracing::info!(action, %ip, by = name, by_id = id, by_kind, hours, "audit");
@@ -146,7 +146,8 @@ pub async fn unban(
 
 #[derive(Debug, Serialize)]
 pub struct BanEntry {
-    pub ip: Ipv4Addr,
+    /// An IPv4 address, or the /64 network of the IPv6 addresses that are banned.
+    pub ip: Source,
     pub reason: String,
     pub by: Who,
     #[serde(with = "time::serde::rfc3339")]
@@ -192,7 +193,7 @@ pub struct BanFilter {
     pub paging: Paging,
 }
 
-fn ban_entry(ip: Ipv4Addr, ban: &Ban, end: Option<BanEnd>) -> BanEntry {
+fn ban_entry(ip: Source, ban: &Ban, end: Option<BanEnd>) -> BanEntry {
     BanEntry {
         ip,
         reason: ban.reason.clone(),
@@ -224,8 +225,11 @@ pub async fn list_bans(app: &AppState, filter: &BanFilter) -> ApiResult<BanList>
     let now = OffsetDateTime::now_utc();
     let search = filter.search.trim().to_lowercase();
     let has = |text: &str| text.to_lowercase().contains(&search);
-    let matches =
-        |ip: Ipv4Addr, ban: &Ban| has(&ip.to_string()) || has(&ban.reason) || has(&ban.by.name);
+    // an IPv6 address finds the ban of its network, however it is written
+    let searched: Option<Source> = search.parse().ok();
+    let matches = |ip: Source, ban: &Ban| {
+        searched == Some(ip) || has(&ip.to_string()) || has(&ban.reason) || has(&ban.by.name)
+    };
     let bans = if filter.ended {
         // what ended but is not tidied yet is past, too
         let mut state = State::clone(&state);
@@ -239,7 +243,7 @@ pub async fn list_bans(app: &AppState, filter: &BanFilter) -> ApiResult<BanList>
         let entry = |past: &&PastBan| ban_entry(past.ip, &past.ban, Some(ban_end(past)));
         filter.paging.cut(&found, entry)
     } else {
-        let mut found: Vec<(Ipv4Addr, &Ban)> = state
+        let mut found: Vec<(Source, &Ban)> = state
             .active_bans(now)
             .filter(|(ip, ban)| matches(*ip, ban))
             .collect();

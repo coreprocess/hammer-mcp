@@ -61,7 +61,8 @@ People, agents and the console in front of the Hammers: none of them is trusted 
 - **The console has no right of its own.** It passes the token of the person on, only to the Hammers of its
   configuration and only for the tools it knows (`console.rs`). It never holds a credential for a Hammer or for Azure.
 - **Every input is validated** before it is used: the inputs of tools with `deny_unknown_fields` and limits
-  (`mcp/tools.rs`), addresses in `net.rs`, IDs of subscriptions and resources in `arm.rs`.
+  (`mcp/tools.rs`), addresses in `net.rs` (a ban names a `Source`, which has one way of writing; a change to what
+  is read as one comes with a case in `nothing_else_is_a_source`), IDs of subscriptions and resources in `arm.rs`.
 - **What may never be banned or stopped** is checked in one place each: `Guard` in `bans.rs`, `Limits::refusal` in
   `stops.rs`. Both are asked twice, because the configuration may change in between: the list for the gateway leaves
   protected addresses out again when it is served, and `State::follow` asks `Limits` again before it writes down
@@ -123,7 +124,7 @@ A Hammer may run on several instances; the file of the state is the only thing t
 This repository is public. Never put names of customers, internal projects, internal domains, hostnames, IP addresses,
 tenant or subscription IDs, names of people or credentials into code, tests, docs or commit messages. Examples use
 `example.com`, zero GUIDs and addresses from the ranges reserved for documentation and tests (`192.0.2.0/24`,
-`198.51.100.0/24`, `203.0.113.0/24`, `198.18.0.0/15`). Real configuration belongs to the deploying project.
+`198.51.100.0/24`, `203.0.113.0/24`, `198.18.0.0/15`, `2001:db8::/32`, `2001:2::/48`). Real configuration belongs to the deploying project.
 
 ## Workflow
 

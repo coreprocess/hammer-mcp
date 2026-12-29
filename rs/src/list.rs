@@ -1,7 +1,11 @@
 //! The list of banned addresses, for the gateway that refuses them.
 //!
-//! The answer is `{"version": 1, "addresses": ["198.51.100.7", …]}`: the single IPv4 addresses to refuse right now,
-//! sorted. A ban that has ended is not in it, and neither is an address the operator protects.
+//! The answer is `{"version": 1, "addresses": ["198.51.100.7", …], "networks": ["2001:db8:1:2::/64", …]}`: the single
+//! IPv4 addresses and the IPv6 networks of 64 bits to refuse right now, each sorted. A ban that has ended is not in
+//! it, and neither is an address the operator protects.
+//!
+//! The networks have a field of their own, so that `addresses` stays what a gateway of the first hour expects:
+//! IPv4 addresses and nothing else.
 
 use std::sync::Arc;
 
@@ -18,6 +22,7 @@ use crate::{
     AppState,
     config::ListAccess,
     error::{ApiError, ApiResult},
+    net::Source,
 };
 
 const FORMAT: u32 = 1;
@@ -38,9 +43,12 @@ pub async fn list(State(app): State<Arc<AppState>>, headers: HeaderMap) -> ApiRe
         Some(state) => state,
         None => app.keeper.refresh().await?,
     };
-    let addresses = state.effective(&app.config.guard, OffsetDateTime::now_utc());
-    tracing::debug!(count = addresses.len(), "the list was fetched");
-    let mut response = Json(json!({"version": FORMAT, "addresses": addresses})).into_response();
+    let banned = state.effective(&app.config.guard, OffsetDateTime::now_utc());
+    tracing::debug!(count = banned.len(), "the list was fetched");
+    let is_address = |source: &&Source| matches!(source, Source::Address(_));
+    let (addresses, networks): (Vec<&Source>, Vec<&Source>) = banned.iter().partition(is_address);
+    let list = json!({"version": FORMAT, "addresses": addresses, "networks": networks});
+    let mut response = Json(list).into_response();
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)

@@ -242,9 +242,11 @@ impl Keeper {
                 let state: State = serde_json::from_slice(&body)
                     .map_err(|error| StoreError::Unreadable(error.to_string()))?;
                 if !state.is_known() {
-                    return Err(StoreError::Unreadable("a later version wrote it".into()));
+                    return Err(StoreError::Unreadable(
+                        "it is of a version this Hammer does not read".into(),
+                    ));
                 }
-                (state, etag, true)
+                (state.upgraded(), etag, true)
             }
         };
         if known.is_none() && exists {

@@ -93,7 +93,8 @@ export const en = {
     ban: {
         title: 'Ban IPs',
         ips: 'IP addresses',
-        ipsHint: 'Single IPv4 addresses, one per line, up to 500 at once.',
+        ipsHint:
+            'Single IPv4 or IPv6 addresses, one per line, up to 500 at once. An IPv6 address is banned as its /64 network.',
         hours: 'Hours',
         hoursHint: 'The ban ends by itself after this time. At most 168 hours, which is seven days.',
         hammersHint: 'Where the addresses are banned.',
@@ -105,7 +106,7 @@ export const en = {
             `${addresses(count, isOne)} stay banned as before: the ban lasts longer than the new one would.`,
         refused: 'These were refused:',
         refusals: {
-            no_address: 'no single IPv4 address',
+            no_address: 'not an address this Hammer bans',
             not_public: 'a private or reserved address',
             protected: 'protected, can never be banned',
             guarded: 'guarded, banned only expressly',

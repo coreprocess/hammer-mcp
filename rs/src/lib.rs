@@ -1,4 +1,4 @@
-//! Hammer bans IPv4 addresses for a time and stops applications in Azure.
+//! Hammer bans IP addresses for a time and stops applications in Azure.
 //!
 //! One program runs in two ways. As the Hammer of a tenant it is an MCP server, the same for people and agents:
 //! `bans` says who is banned and `stops` what was stopped, `store` keeps both in one file, `worker` carries out what

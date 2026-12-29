@@ -1,20 +1,20 @@
 //! What Hammer remembers: the bans and what it stopped. `bans` and `stops` hold the rules, `store` keeps the file.
 
-use std::{
-    collections::{BTreeMap, VecDeque},
-    net::Ipv4Addr,
-};
+use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bans::{Ban, PastBan},
+    net::Source,
     stops::{PastStop, Stopped},
 };
 
 /// Goes up with every change of the format. An older version of Hammer then refuses the file instead of writing it
-/// back without what it does not know.
-const VERSION: u32 = 1;
+/// back without what it does not know. Since 2 a ban can name an IPv6 network.
+const VERSION: u32 = 2;
+/// A file of this version or a later one can still be read: nothing it holds has changed its meaning since.
+const OLDEST_VERSION: u32 = 1;
 /// So many ended bans and so many ended shutdowns stay in the file, the latest ones.
 pub const MAX_PAST: usize = 1_000;
 
@@ -38,7 +38,7 @@ pub struct Caller {
 pub struct State {
     version: u32,
     #[serde(default)]
-    pub bans: BTreeMap<Ipv4Addr, Ban>,
+    pub bans: BTreeMap<Source, Ban>,
     /// Bans that ended or were taken back, the oldest first.
     #[serde(default)]
     pub past_bans: VecDeque<PastBan>,
@@ -65,7 +65,14 @@ impl Default for State {
 impl State {
     /// Whether this version of Hammer can read the state.
     pub const fn is_known(&self) -> bool {
-        self.version == VERSION
+        OLDEST_VERSION <= self.version && self.version <= VERSION
+    }
+
+    /// The state as this version of Hammer writes it. An older version cannot read it any more from then on.
+    #[must_use]
+    pub fn upgraded(mut self) -> Self {
+        self.version = VERSION;
+        self
     }
 }
 
@@ -196,8 +203,22 @@ mod tests {
 
     #[test]
     fn a_file_of_a_later_version_is_not_known() {
-        let later: State = serde_json::from_str(r#"{"version": 2}"#).expect("a state");
+        let later: State = serde_json::from_str(r#"{"version": 3}"#).expect("a state");
         assert!(!later.is_known());
         assert!(State::default().is_known());
+        let unknown: State = serde_json::from_str(r#"{"version": 0}"#).expect("a state");
+        assert!(!unknown.is_known());
+    }
+
+    #[test]
+    fn a_file_of_the_version_before_is_read_and_written_as_the_current_one() {
+        let file = r#"{"version": 1, "bans": {"198.18.0.1": {
+            "reason": "scans", "by": {"id": "p", "name": "Ada", "kind": "person"},
+            "banned_at": "2026-01-01T00:00:00Z", "until": "2026-01-02T00:00:00Z"}}}"#;
+        let before: State = serde_json::from_str(file).expect("a state");
+        assert!(before.is_known());
+        let written = serde_json::to_value(before.upgraded()).expect("JSON");
+        assert_eq!(written["version"], 2);
+        assert_eq!(written["bans"]["198.18.0.1"]["reason"], "scans");
     }
 }

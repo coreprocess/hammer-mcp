@@ -209,8 +209,8 @@ impl<F: Fn(&str) -> Option<String>> Vars<F> {
 
     fn nets(&self, name: &str) -> Result<Vec<Net>> {
         let parse = |text: String| {
-            text.parse()
-                .map_err(|_| error(format!("{name}: '{text}' is no IPv4 address or range")))
+            let net = text.parse::<Net>();
+            net.map_err(|why| error(format!("{name}: {why}")))
         };
         self.list(name).into_iter().map(parse).collect()
     }
@@ -636,8 +636,11 @@ mod tests {
                     "APPLICATION_NAMES",
                     r#"{"00000000-0000-0000-0000-0000000000dd": "Orchestrator"}"#,
                 ),
-                ("PROTECTED_IPS", "198.18.0.0/24, 198.18.1.1"),
-                ("GUARDED_IPS", "198.18.2.0/24"),
+                (
+                    "PROTECTED_IPS",
+                    "198.18.0.0/24, 198.18.1.1, 2001:2:0:a00::/56",
+                ),
+                ("GUARDED_IPS", "198.18.2.0/24 2001:2::7"),
                 ("MAX_BANS", "100"),
                 ("LIST_ACCESS", "token"),
                 ("LIST_CALLERS", "00000000-0000-0000-0000-0000000000ee"),
@@ -661,7 +664,7 @@ mod tests {
         assert_eq!(entra.allowed_clients.len(), 2);
         assert_eq!(
             (tenant.guard.protected.len(), tenant.guard.guarded.len()),
-            (2, 1)
+            (3, 2)
         );
         assert_eq!(tenant.guard.max_bans, 100);
         assert!(matches!(tenant.list_access, ListAccess::Token { callers } if callers.len() == 1));
@@ -698,13 +701,22 @@ mod tests {
 
     #[test]
     fn what_is_wrong_is_said_at_the_start() {
-        let refused: [(&[(&str, &str)], &str); 17] = [
+        let refused: [(&[(&str, &str)], &str); 20] = [
             (&[("MODE", "both")], "MODE is"),
             (&[("ENTRA_AUDIENCE", "")], "ENTRA_AUDIENCE is required"),
             (&[("ENTRA_AUTHORITY", "http://example.com")], "https://"),
             (&[("ROLE_STOP", "Hammer.Ban")], "two roles"),
             (&[("PROTECTED_IPS", "198.18.0.0/33")], "PROTECTED_IPS"),
             (&[("GUARDED_IPS", "example.com")], "GUARDED_IPS"),
+            (&[("GUARDED_IPS", "2001:2::/129")], "GUARDED_IPS"),
+            (
+                &[("GUARDED_IPS", "198.18.0.0/+24")],
+                "is no address or range",
+            ),
+            (
+                &[("PROTECTED_IPS", "198.18.0.0/24 ::ffff:198.18.1.0/120")],
+                "PROTECTED_IPS: '::ffff:198.18.1.0/120' is a range of IPv4 addresses written as IPv6",
+            ),
             (&[("MAX_BANS", "0")], "MAX_BANS"),
             (&[("LIST_ACCESS", "")], "LIST_ACCESS is required"),
             (&[("LIST_ACCESS", "token")], "LIST_CALLERS"),

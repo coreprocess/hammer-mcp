@@ -50,6 +50,32 @@ test('an address is banned at every tenant and unbanned at one', async ({ page }
     await expect(row(north, '198.18.5.1').first()).toContainText('entsperrt von Developer: War ein Büro');
 });
 
+test('an IPv6 address is banned and unbanned as its network', async ({ page }) => {
+    await ban(page, '2001:2:0:1::7\n2001:2:0:1:FFFF::1 2001:2:0:a01::1 2001:2::/48', 'Scannt über IPv6');
+    const dialog = page.getByRole('alertdialog', { name: 'Was daraus geworden ist' });
+    const result = dialog.getByRole('region', { name: 'Tenant North' });
+    await expect(result).toContainText('1 Adresse gesperrt.');
+    await expect(result).toContainText('2001:2:0:a01::1: geschützt, kann nie gesperrt werden');
+    await expect(result).toContainText('2001:2::/48: keine Adresse, die dieser Hammer sperrt');
+    await button(dialog, 'Schließen').click();
+    const north = tenant(page, 'Tenant North');
+    await expect(row(north, '2001:2:0:1::/64')).toContainText('Scannt über IPv6');
+    await expect(north.getByRole('status')).toHaveText('1 Sperre, Platz für 9.500');
+    // the gateway gets the network beside the addresses, which stay IPv4 only
+    const list = await (await page.request.get('http://127.0.0.1:8081/list')).json();
+    expect(list).toEqual({ version: 1, addresses: [], networks: ['2001:2:0:1::/64'] });
+
+    await button(north, '2001:2:0:1::/64 entsperren').click();
+    const unban = page.getByRole('alertdialog');
+    await unban.getByLabel('Grund').fill('War ein Büro');
+    await button(unban, 'Entsperren').click();
+    await expect(row(north, '2001:2:0:1::/64')).toBeHidden();
+    // any address of the network finds the ban where it still is
+    await page.getByRole('searchbox').fill('2001:2:0:1:a:b:c:d');
+    await expect(north).toContainText('Keine Sperre passt dazu.');
+    await expect(row(tenant(page, 'Tenant South'), '2001:2:0:1::/64')).toBeVisible();
+});
+
 test('an address is banned at the tenants that are chosen', async ({ page }) => {
     await button(page, 'IPs sperren').click();
     const dialog = page.getByRole('alertdialog');
@@ -70,7 +96,7 @@ test('what is not banned is explained, and a guarded address can be banned anywa
     await expect(north).toContainText('1 Adresse gesperrt.');
     await expect(north).toContainText('10.0.0.1: eine private oder reservierte Adresse');
     await expect(north).toContainText('198.18.0.5: geschützt, kann nie gesperrt werden');
-    await expect(north).toContainText('198.18.6.0/24: keine einzelne IPv4-Adresse');
+    await expect(north).toContainText('198.18.6.0/24: keine Adresse, die dieser Hammer sperrt');
     await expect(north).toContainText('198.18.1.9: behütet, wird nur ausdrücklich gesperrt');
     await button(dialog, 'Die behüteten auch sperren').click();
     // the rest stays refused, and that is said again
