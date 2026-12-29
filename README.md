@@ -495,6 +495,21 @@ One of the pretended resources sits in a resource group Hammer cannot name, to s
 The tests of the server bring their own Azure and their own Entra ID (`rs/tests/cloud`): they sign tokens, pretend
 resources and a blob, and run two instances against one file.
 
+What they cannot know is whether the real Azure understands what Hammer sends: the query for Azure Resource Graph, the
+versions of the API and the fields a state is read from. `rs/tests/azure.rs` asks Azure itself. It only reads: it runs
+the query and looks at one resource of every kind. It is no part of `cargo test` or of the CI, which have no access to
+Azure, and runs only on request, with a token of an account that sees at least one resource of every kind:
+
+```
+LIVE_AZURE_TOKEN="$(az account get-access-token --resource https://management.azure.com \
+    --query accessToken --output tsv)" cargo test --test azure -- --ignored --nocapture
+```
+
+Run it before a release whenever `rs/src/arm.rs` changed what goes to Azure or what is read from its answers. A
+version of the API stands in the code only after Azure answered it: Azure takes a new version some time after its
+description is published, and refuses it until then. The orders themselves (`stop`, `start`, `suspend`, `resume`) are
+not part of this check; a deployment that stops and starts a test resource of every kind shows that Azure takes them.
+
 The workflow of this repository is in [`PROJECT.md`](PROJECT.md), the rules for code in [`AGENTS.md`](AGENTS.md).
 
 ## Licence

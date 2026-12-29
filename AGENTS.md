@@ -24,6 +24,10 @@ directly, Claude Code reads it through the `CLAUDE.md` symlink. Reusable workflo
 - No `unsafe`, no `unwrap` outside tests; `expect` only for what cannot happen, and its text says why.
 - What a ban or a stop becomes is decided without I/O (`bans.rs`, `stops.rs`, `state.rs`); `actions.rs` and `worker.rs`
   carry it out. Azure is reached only through `arm.rs`, the storage only through `store.rs`.
+- What `arm.rs` sends to Azure or reads from it (the query, a version of the API, a field) is never guessed and never
+  taken from a description alone: the tests pretend Azure and accept anything. A change to it needs a run of
+  `tests/azure.rs` against the real Azure before the release (`README.md` → Development); say in the pull request
+  whether it ran.
 
 ### TypeScript (`ts/`)
 
