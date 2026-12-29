@@ -526,8 +526,7 @@ pub async fn stop(
     } else {
         let seen = seen_now(app, &found).await?;
         let insist = app.config.pace.patience.insist;
-        // The time of the order is the time it is written down: a look of the worker that began before must not
-        // decide about it.
+        // the time of the order is the time it is written down
         let order = |state: &mut State| {
             let now = OffsetDateTime::now_utc();
             state.order_stop(found.clone(), &seen, insist, caller, &reason, now)

@@ -184,8 +184,8 @@ running, the noted call becomes the order and Azure is told to stop it. When the
 dropped and nothing changes. When nobody sees it within 30 minutes, the note is dropped with the alarm `unseen`, and
 nothing is stopped later on the strength of that call.
 
-What the worker sees counts only for orders that are older than its look: a call that comes while Azure is being
-asked waits for the next look.
+What the worker sees counts only for the calls it knew when it began to look: a call that comes while Azure is
+being asked waits for the next look. The clocks of the instances play no part in that.
 
 **Hammer never starts anything by itself**, and by itself it never stops something a second time. When somebody
 starts a stopped resource in Azure, `list_stopped` shows it with `runs_again: true`, and the log gets one line with

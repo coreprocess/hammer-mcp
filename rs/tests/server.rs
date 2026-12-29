@@ -1504,18 +1504,20 @@ async fn a_new_call_does_not_wait_for_the_pause_between_orders() {
 async fn a_look_from_before_a_call_does_not_decide_about_it() {
     let server = Server::start().await;
     let cloud = &server.cloud;
+    // the call arrives at another instance than the one whose round waits: no clock is shared between them
+    let other = Server::beside(cloud, &[]);
     let web = cloud.things().add(SHOP, Sort::Web, "web");
     cloud.things().add(SHOP, Sort::App, "slow");
     let all = json!({"subscriptions": [SHOP], "reason": "attack"});
     server.call("stop", all).await;
-    until("both stand", async || {
+    let both_stand = async || {
         let stopped = server.stopped().await;
         let stand =
             |(_, phase, azure): &(String, String, String)| phase == "stopped" && azure == "stopped";
         stopped.len() == 2 && stopped.iter().all(stand)
-    })
-    .await;
-    // Azure is slow with one of them now: a round of the worker waits for it and has seen the other one stand
+    };
+    until("both stand", both_stand).await;
+    // Azure is slow with one of them now: the rounds of the workers wait for it and have seen the other one stand
     cloud.things().slow = Some(("/slow".into(), 4 * A_WHILE));
     let round_waits = || {
         let things = cloud.things();
@@ -1526,16 +1528,18 @@ async fn a_look_from_before_a_call_does_not_decide_about_it() {
     // meanwhile somebody starts the other one, and a call stops it again
     cloud.things().get(&web).is_running = true;
     let again = json!({"resources": [web], "reason": "it is back"});
-    let again = server.call("stop", again).await;
+    let again = other.call("stop", again).await;
     assert_eq!(again["accepted"][0]["again"], true);
     assert!(round_waits());
     cloud.things().slow = None;
-    // what that round saw is older than the call: it must not say that the order is carried out
+    // what those rounds saw is from before the call: they must not say that the order is carried out
     until("it is stopped again", async || {
         !cloud.things().is_running(&web)
     })
     .await;
-    assert_eq!(cloud.things().count(&format!("stop {web}")), 2);
+    // each instance remembers by itself what it told Azure, so both may have given the new order
+    assert!(cloud.things().count(&format!("stop {web}")) >= 2);
+    until("both stand again", both_stand).await;
 }
 
 #[tokio::test]

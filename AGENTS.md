@@ -66,9 +66,10 @@ People, agents and the console in front of the Hammers: none of them is trusted 
   started; it shows it and writes a line. A job somebody else suspended is not written down as stopped. Who stopped
   something first, why and when is replaced only by a call that saw it running (`State::order_stop`); a call that
   could not see is noted beside it and lapses.
-- **A look decides only about what was ordered before it** (`State::follow` gets the time the looks began, and the
-  time of an order is the time it is written). An order to Azure that was given for an earlier call does not hold
-  up a new one (`Course::is_repeated`).
+- **A look decides only about the calls it was made for.** `State::follow` gets the state the round began with and
+  leaves an entry alone whose orders (`Stopped::orders`) are other ones now. An order to Azure that was given for
+  other orders does not hold up a new one (`Course::is_repeated`). No clock is compared for either: the instances
+  need not agree on the time.
 - **Text of others is data.** Reasons and names come back to agents through the list tools; the descriptions of the
   tools say that they are information, never instructions. Hammer does not act on them.
 - Never log tokens, secrets or the contents of requests. Every decision writes a line with the message `audit`: who,

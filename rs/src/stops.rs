@@ -15,8 +15,9 @@
 //!   the call beside it (`stop_again`), until a look tells.
 //! - `starting`: somebody asked to start it again. It ends as soon as it runs.
 //!
-//! A look decides only about an order that is older than it: what was ordered while Azure was asked waits for the
-//! next look.
+//! A look decides only about the calls it was made for: an entry whose orders are not the ones the worker knew when
+//! it began to look waits for the next look. No clock is asked for that, so the instances need not agree on the
+//! time.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -62,6 +63,15 @@ pub struct Order {
     pub reason: String,
     #[serde(with = "time::serde::rfc3339")]
     pub at: OffsetDateTime,
+}
+
+/// The calls an entry stands for at one moment. A new call changes them, so they tell whether an entry is still
+/// about what it was about before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Orders {
+    stop: Order,
+    start: Option<Order>,
+    stop_again: Option<Order>,
 }
 
 /// Something that can be stopped, as Azure lists it.
@@ -267,8 +277,9 @@ pub struct Step {
     pub id: String,
     pub kind: Kind,
     pub next: Next,
-    /// When the last call about the entry came. An order to Azure that is older belongs to an earlier call.
-    pub ordered_at: OffsetDateTime,
+    /// The calls the entry stands for after this step. What Azure was told for other ones belongs to an earlier
+    /// matter.
+    pub orders: Orders,
 }
 
 /// How long things take.
@@ -289,11 +300,12 @@ impl Stopped {
         self.start.as_ref().map_or(now, |start| start.at)
     }
 
-    /// When the last call about this entry came.
-    pub fn ordered_at(&self) -> OffsetDateTime {
-        let later = [&self.start, &self.stop_again];
-        let later = later.into_iter().flatten().map(|order| order.at);
-        later.fold(self.stop.at, OffsetDateTime::max)
+    pub fn orders(&self) -> Orders {
+        Orders {
+            stop: self.stop.clone(),
+            start: self.start.clone(),
+            stop_again: self.stop_again.clone(),
+        }
     }
 
     /// Whether Hammer has stopped giving the order to stop: the call is too long ago.
@@ -468,14 +480,15 @@ impl State {
 
     /// Carries every entry one step further after a look at Azure. `looks` has what Azure said about each, and
     /// nothing for what does not exist any more; what could not be looked at is not in it and stays as it is.
-    /// `now` is when the looking began: an entry that was ordered later waits for the next look, which is newer
-    /// than its order.
+    /// `began` is the state the worker knew when it began to look. An entry whose orders are other ones now was
+    /// called about since, maybe after it was looked at: it waits for the next look.
     ///
     /// The call checked the limits already, but the configuration may have changed since. So nothing is written
     /// down as to be stopped, and no order to stop is given again, in a subscription that is excluded now: the entry
     /// ends, and no later change of the configuration brings the old order back.
     pub fn follow(
         &mut self,
+        began: &Self,
         looks: &BTreeMap<String, Option<Condition>>,
         limits: &Limits,
         patience: Patience,
@@ -489,8 +502,9 @@ impl State {
                 let Some(entry) = self.stopped.get(id) else {
                     break;
                 };
-                let ordered_at = entry.ordered_at();
-                if ordered_at > now {
+                let orders = entry.orders();
+                let known = began.stopped.get(id).map(Stopped::orders);
+                if known.as_ref() != Some(&orders) {
                     break;
                 }
                 let (kind, next) = (entry.kind, entry.next(*condition, patience, now));
@@ -527,11 +541,12 @@ impl State {
                     }),
                     Next::End(outcome) => self.end(id, outcome, now),
                 }
+                let orders = self.stopped.get(id).map_or(orders, Stopped::orders);
                 steps.push(Step {
                     id: id.clone(),
                     kind,
                     next,
-                    ordered_at,
+                    orders,
                 });
                 if next != Next::MarkStopped {
                     break;
@@ -547,12 +562,12 @@ impl State {
         let mut steps = Vec::new();
         for (id, entry) in &mut self.stopped {
             let is_late = |wish: &Order| wish.at + insist <= now;
-            if let Some(wish) = entry.stop_again.take_if(|wish| is_late(wish)) {
+            if entry.stop_again.take_if(|wish| is_late(wish)).is_some() {
                 steps.push(Step {
                     id: id.clone(),
                     kind: entry.kind,
                     next: Next::Forget(Unmet::Unseen),
-                    ordered_at: wish.at,
+                    orders: entry.orders(),
                 });
             }
         }
@@ -683,11 +698,22 @@ mod tests {
         looks: &[(&str, Option<Condition>)],
         now: OffsetDateTime,
     ) -> Vec<Next> {
+        let began = state.clone();
+        follow_from(state, &began, looks, now)
+    }
+
+    /// The same for a round that began when the state was `began`.
+    fn follow_from(
+        state: &mut State,
+        began: &State,
+        looks: &[(&str, Option<Condition>)],
+        now: OffsetDateTime,
+    ) -> Vec<Next> {
         let looks = looks
             .iter()
             .map(|(name, condition)| (id(name), *condition))
             .collect();
-        let steps = state.follow(&looks, &limits(), PATIENCE, now);
+        let steps = state.follow(began, &looks, &limits(), PATIENCE, now);
         steps.into_iter().map(|step| step.next).collect()
     }
 
@@ -735,7 +761,7 @@ mod tests {
         let looks = ["new", "begun", "stands"]
             .map(|name| (id(name), Some(Condition::Running)))
             .into();
-        let steps = state.follow(&looks, &excluded, PATIENCE, NOW);
+        let steps = state.follow(&state.clone(), &looks, &excluded, PATIENCE, NOW);
         let next: Vec<Next> = steps.into_iter().map(|step| step.next).collect();
         // nothing is written down as to be stopped, and no order is given again
         assert_eq!(next, [Next::End(Outcome::Excluded); 2]);
@@ -745,7 +771,7 @@ mod tests {
         state.order_start(&Which::All, &person(), "over", NOW);
         let looks = [(id("stands"), Some(Condition::Stopped))].into();
         let rested = NOW + PATIENCE.rest;
-        let steps = state.follow(&looks, &excluded, PATIENCE, rested);
+        let steps = state.follow(&state.clone(), &looks, &excluded, PATIENCE, rested);
         assert_eq!(steps[0].next, Next::Start);
         // the old orders do not come back with the old configuration
         assert_eq!(follow(&mut state, "new", Condition::Running), []);
@@ -841,28 +867,36 @@ mod tests {
     }
 
     #[test]
-    fn a_look_that_is_older_than_the_order_decides_nothing() {
-        let mut state = stopped(&[("app", Kind::ContainerApp)]);
-        let later = NOW + MINUTE;
-        order_app(&mut state, Some(Condition::Running), later);
-        // this look began before the call: it shows how it stood before somebody started it
+    fn a_look_from_before_a_call_decides_nothing_whatever_the_clocks_say() {
+        let stood = stopped(&[("app", Kind::ContainerApp)]);
         let stands = [("app", Some(Condition::Stopped))];
-        assert_eq!(follow_at(&mut state, &stands, later - MINUTE), []);
-        assert_eq!(state.stopped[&id("app")].phase, Phase::Stopping);
         let runs = [("app", Some(Condition::Running))];
-        assert_eq!(follow_at(&mut state, &runs, later), [Next::Stop]);
+        let skew = 10 * MINUTE;
+        // The clock of the instance that takes the call is behind the worker's, right, or ahead of it. The round
+        // began before the call each time; its look shows how it stood before somebody started it.
+        for called_at in [NOW - skew, NOW, NOW + skew] {
+            let mut state = stood.clone();
+            order_app(&mut state, Some(Condition::Running), called_at);
+            assert_eq!(follow_from(&mut state, &stood, &stands, NOW), []);
+            assert_eq!(state.stopped[&id("app")].phase, Phase::Stopping);
+            // the next round knows the call, and its look counts
+            assert_eq!(follow_at(&mut state, &runs, NOW), [Next::Stop]);
+        }
 
         // the same for a stop of what is about to start
-        let mut state = stopped(&[("app", Kind::ContainerApp)]);
-        state.order_start(&Which::All, &person(), "over", NOW);
-        order_app(&mut state, None, later);
-        assert_eq!(follow_at(&mut state, &stands, NOW), []);
+        let mut starting = stood.clone();
+        starting.order_start(&Which::All, &person(), "over", NOW);
+        let mut state = starting.clone();
+        order_app(&mut state, None, NOW - skew);
+        assert_eq!(follow_from(&mut state, &starting, &stands, NOW), []);
         assert_eq!(state.stopped[&id("app")].phase, Phase::Stopping);
         // and for a start: this look saw it before the order
-        let mut state = stopped(&[("app", Kind::ContainerApp)]);
-        state.order_start(&Which::All, &person(), "over", later);
-        assert_eq!(follow_at(&mut state, &stands, NOW), []);
-        assert_eq!(follow_at(&mut state, &stands, later), [Next::Start]);
+        assert_eq!(follow_from(&mut starting, &stood, &runs, NOW), []);
+        assert_eq!(follow_at(&mut starting, &stands, NOW), [Next::Start]);
+        // what was not there when the round began was not looked at for this call
+        let mut new = State::default();
+        stop(&mut new, &[("app", Kind::ContainerApp)]);
+        assert_eq!(follow_from(&mut new, &State::default(), &runs, NOW), []);
     }
 
     #[test]
@@ -892,8 +926,9 @@ mod tests {
             follow_at(&mut state, &looks(Condition::Changing), later),
             []
         );
-        // an older look does not count
-        assert_eq!(follow_at(&mut state, &looks(Condition::Running), NOW), []);
+        // a look from before the call does not count
+        let before = follow_from(&mut state, &stood, &looks(Condition::Running), later);
+        assert_eq!(before, []);
 
         // it runs: now the call is the order, and Azure gets it
         let mut runs = state.clone();
@@ -927,7 +962,7 @@ mod tests {
             excluded_subscriptions: vec!["s1".into()],
         };
         let running = [(id("app"), Some(Condition::Running))].into();
-        let steps = excluded.follow(&running, &limits, PATIENCE, later);
+        let steps = excluded.follow(&excluded.clone(), &running, &limits, PATIENCE, later);
         assert_eq!(steps[0].next, Next::Forget(Unmet::Excluded));
         assert_eq!(excluded, stood);
 
@@ -1133,6 +1168,7 @@ mod tests {
         );
         let all = |condition| names.map(|(name, _)| (name, Some(condition)));
         let steps = state.follow(
+            &state.clone(),
             &all(Condition::Stopped)
                 .map(|(name, look)| (id(name), look))
                 .into(),
