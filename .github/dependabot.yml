@@ -1,0 +1,13 @@
+# Keeps the pins up to date: the commits of the actions in the workflows and the digests of the base images in the
+# Dockerfile. A pull request that raises the version of Node or Rust in the Dockerfile is completed by hand, since
+# toolchain.env and the files it names repeat that version.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

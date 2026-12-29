@@ -1,0 +1,10 @@
+[
+    {"id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-shop/providers/microsoft.app/containerapps/shop", "kind": "container_app", "subscription": "shop", "is_running": true},
+    {"id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-shop/providers/microsoft.app/containerapps/shop-admin", "kind": "container_app", "subscription": "shop", "is_running": true},
+    {"id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-shop/providers/microsoft.app/jobs/shop-export", "kind": "job", "subscription": "shop", "is_running": true},
+    {"id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourcegroups/rg-shop/providers/microsoft.web/sites/shop-mail", "kind": "function_app", "subscription": "shop", "is_running": true},
+    {"id": "/subscriptions/00000000-0000-0000-0000-000000000002/resourcegroups/rg-portal/providers/microsoft.web/sites/portal", "kind": "web_app", "subscription": "portal", "is_running": true},
+    {"id": "/subscriptions/00000000-0000-0000-0000-000000000002/resourcegroups/rg-portal/providers/microsoft.app/containerapps/portal-old", "kind": "container_app", "subscription": "portal", "is_running": false},
+    {"id": "/subscriptions/00000000-0000-0000-0000-000000000002/resourcegroups/rg-süd/providers/microsoft.web/sites/portal-süd", "kind": "web_app", "subscription": "portal", "is_running": true},
+    {"id": "/subscriptions/00000000-0000-0000-0000-000000000003/resourcegroups/rg-platform/providers/microsoft.containerservice/managedclusters/platform", "kind": "cluster", "subscription": "platform", "is_running": true}
+]
