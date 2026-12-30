@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import type { Banned, Hammer } from '../api.ts';
-import { askEach, bannedIn, guardedIn, isComplete } from './outcomes.ts';
+import { askEach } from '../askEach.ts';
+import { bannedIn, guardedIn, isComplete } from './outcomes.ts';
 
 const one: Hammer = { name: 'one', label: 'One', scope: 'api://one/access' };
 const two: Hammer = { name: 'two', label: 'Two', scope: 'api://two/access' };

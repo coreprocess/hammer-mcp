@@ -6,11 +6,14 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::{
+    alerts::{MOST_PER_HOUR, Rules, Sending},
     arm::{self, is_subscription_id},
     bans::Guard,
     net::Net,
     stops::{Limits, Patience},
     tokens::Identity,
+    twilio,
+    wording::{Language, Wording},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -33,6 +36,26 @@ const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
 const DEFAULT_SCOPE: &str = "access";
 const DEFAULT_ROLE_BAN: &str = "Hammer.Ban";
 const DEFAULT_ROLE_STOP: &str = "Hammer.Stop";
+const DEFAULT_ROLE_ALERT: &str = "Hammer.Alert";
+const DEFAULT_ROLE_RECIPIENTS: &str = "Hammer.Recipients";
+const DEFAULT_NOTICES_PER_HOUR: usize = 20;
+/// The name of a Hammer stands in front of every SMS.
+const MAX_ALERT_NAME: usize = 30;
+/// What switches the alerts on, and everything that means something only with them.
+const ALERT_SWITCH: &str = "ALERT_SMS";
+const ALERT_VARIABLES: [&str; 11] = [
+    "ALERT_NAME",
+    "ALERT_LANGUAGE",
+    "ALERT_MAX_PER_HOUR",
+    "ALERT_SENDER",
+    "ALERT_SMS_FILE",
+    "ROLE_ALERT",
+    "ROLE_RECIPIENTS",
+    "TWILIO_ACCOUNT_SID",
+    "TWILIO_API_KEY",
+    "TWILIO_API_SECRET",
+    "TWILIO_ENDPOINT",
+];
 const DEFAULT_MAX_BANS: usize = 9_500;
 /// More would not fit into what a gateway reads on every request.
 const MOST_BANS: usize = 100_000;
@@ -44,7 +67,7 @@ const MAX_NAME: usize = 100;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignIn {
     /// Tokens of Microsoft Entra ID for the app registration of this Hammer.
-    Entra(Entra),
+    Entra(Box<Entra>),
     /// Everybody may do everything: only for a server that listens on this machine alone.
     Open,
 }
@@ -62,6 +85,10 @@ pub struct Entra {
     pub role_ban: String,
     /// The role that allows stopping and starting.
     pub role_stop: String,
+    /// The role that allows opening and ending alerts. Nothing when this Hammer has no alerts.
+    pub role_alert: Option<String>,
+    /// The role that allows reading and changing the list of recipients. Nothing when this Hammer has no alerts.
+    pub role_recipients: Option<String>,
     /// What applications are called, by their object IDs. Tokens of applications carry no name.
     pub application_names: BTreeMap<String, String>,
     /// The client IDs of the applications people may sign in through. Empty: every application that has the scope.
@@ -101,6 +128,53 @@ pub enum Resources {
     File(PathBuf),
 }
 
+/// Something that never appears in a log: it does not print itself.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    /// For the one request that needs it.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Secret")
+    }
+}
+
+/// Who sends the SMS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Provider {
+    Twilio(twilio::Account),
+    /// For development: every message is written to this file instead.
+    File(PathBuf),
+}
+
+impl Provider {
+    /// What `ALERT_SMS` calls it.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Twilio(_) => "twilio",
+            Self::File(_) => "file",
+        }
+    }
+}
+
+/// Telling people by SMS. A Hammer without it has no alerts and tells nobody.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alerting {
+    pub provider: Provider,
+    pub wording: Wording,
+    pub rules: Rules,
+}
+
 /// How fast the worker looks after what was ordered.
 #[derive(Debug, Clone, Copy)]
 pub struct Pace {
@@ -115,6 +189,7 @@ pub struct Pace {
     /// Rounds that fail for this long are told about.
     pub failing: Duration,
     pub patience: Patience,
+    pub sending: Sending,
 }
 
 #[derive(Debug, Clone)]
@@ -127,6 +202,8 @@ pub struct Tenant {
     pub resources: Resources,
     /// Nothing when the state and the resources are files.
     pub identity: Option<Identity>,
+    /// Nothing when this Hammer tells nobody by SMS.
+    pub alerting: Option<Alerting>,
     pub pace: Pace,
 }
 
@@ -314,10 +391,11 @@ impl Config {
 }
 
 fn tenant<F: Fn(&str) -> Option<String>>(vars: &Vars<F>, is_open: bool) -> Result<Tenant> {
+    let alerting = alerting(vars, is_open)?;
     let sign_in = if is_open {
         SignIn::Open
     } else {
-        SignIn::Entra(entra(vars)?)
+        SignIn::Entra(Box::new(entra(vars, alerting.is_some())?))
     };
     let max_bans = match vars.get("MAX_BANS").map(|text| text.parse::<usize>()) {
         None => DEFAULT_MAX_BANS,
@@ -375,6 +453,7 @@ fn tenant<F: Fn(&str) -> Option<String>>(vars: &Vars<F>, is_open: bool) -> Resul
         place,
         resources,
         identity,
+        alerting,
         pace: Pace::of(interval),
     })
 }
@@ -412,6 +491,96 @@ fn places<F: Fn(&str) -> Option<String>>(
     Ok((Place::Blob(url), Resources::Azure(azure)))
 }
 
+/// Whether and how this Hammer tells people by SMS. `ALERT_SMS` switches it on; half a configuration is a mistake
+/// and not a Hammer that silently tells nobody. As with the state there are two ways and nothing between them: a
+/// Hammer with a sign-in sends through a provider, one for development writes to a file.
+fn alerting<F: Fn(&str) -> Option<String>>(
+    vars: &Vars<F>,
+    is_open: bool,
+) -> Result<Option<Alerting>> {
+    let Some(switch) = vars.get(ALERT_SWITCH) else {
+        let stray = ALERT_VARIABLES.iter().find(|name| vars.get(name).is_some());
+        return match stray {
+            None => Ok(None),
+            Some(name) => Err(error(format!(
+                "{name} is set, but {ALERT_SWITCH} is not: without it this Hammer has no alerts"
+            ))),
+        };
+    };
+    let absent =
+        |names: &[&str], why: &str| match names.iter().find(|name| vars.get(name).is_some()) {
+            None => Ok(()),
+            Some(name) => Err(error(format!("{name} {why}"))),
+        };
+    let provider = match (switch.as_str(), is_open) {
+        ("twilio", false) => {
+            absent(&["ALERT_SMS_FILE"], "is for development (ALERT_SMS=file)")?;
+            let endpoint = vars.address("TWILIO_ENDPOINT", twilio::ENDPOINT)?;
+            let account = twilio::Account {
+                endpoint,
+                account_sid: vars.required("TWILIO_ACCOUNT_SID")?,
+                api_key: vars.required("TWILIO_API_KEY")?,
+                api_secret: Secret::new(vars.required("TWILIO_API_SECRET")?),
+                sender: vars.required("ALERT_SENDER")?,
+            };
+            account.check().map_err(error)?;
+            Provider::Twilio(account)
+        }
+        ("file", true) => {
+            let twilio = &ALERT_VARIABLES[7..];
+            absent(
+                twilio,
+                "is for a Hammer that sends through Twilio (ALERT_SMS=twilio)",
+            )?;
+            absent(
+                &["ALERT_SENDER"],
+                "is for a Hammer that sends through Twilio (ALERT_SMS=twilio)",
+            )?;
+            Provider::File(PathBuf::from(vars.required("ALERT_SMS_FILE")?))
+        }
+        ("twilio", true) => {
+            return Err(error(
+                "SIGN_IN=open is for development: it sends no SMS, ALERT_SMS is 'file' there",
+            ));
+        }
+        ("file", false) => {
+            return Err(error(
+                "ALERT_SMS=file is for development and needs SIGN_IN=open",
+            ));
+        }
+        _ => return Err(error("ALERT_SMS is 'twilio', or 'file' for development")),
+    };
+    let name = vars.required("ALERT_NAME")?;
+    let is_name = name.chars().count() <= MAX_ALERT_NAME && !name.chars().any(char::is_control);
+    if !is_name {
+        return Err(error(format!(
+            "ALERT_NAME is what the Hammer is called in an SMS: at most {MAX_ALERT_NAME} characters on one line"
+        )));
+    }
+    let language = match vars.or("ALERT_LANGUAGE", "en").as_str() {
+        "en" => Language::English,
+        "de" => Language::German,
+        _ => return Err(error("ALERT_LANGUAGE is 'en' or 'de'")),
+    };
+    let max_per_hour = match vars
+        .get("ALERT_MAX_PER_HOUR")
+        .map(|text| text.parse::<usize>())
+    {
+        None => DEFAULT_NOTICES_PER_HOUR,
+        Some(Ok(count @ 1..=MOST_PER_HOUR)) => count,
+        Some(_) => {
+            return Err(error(format!(
+                "ALERT_MAX_PER_HOUR is a number between 1 and {MOST_PER_HOUR}"
+            )));
+        }
+    };
+    Ok(Some(Alerting {
+        provider,
+        wording: Wording { name, language },
+        rules: Rules { max_per_hour },
+    }))
+}
+
 impl Pace {
     pub const fn of(interval: Duration) -> Self {
         Self {
@@ -426,11 +595,19 @@ impl Pace {
                 settle: Duration::from_secs(3 * 60),
                 insist: Duration::from_secs(30 * 60),
             },
+            sending: Sending {
+                claim: Duration::from_secs(2 * 60),
+                retry: Duration::from_secs(15),
+                attempts: 6,
+                ask_for: Duration::from_secs(30 * 60),
+                takes: Duration::from_secs(15),
+                fresh: Duration::from_secs(60 * 60),
+            },
         }
     }
 }
 
-fn entra<F: Fn(&str) -> Option<String>>(vars: &Vars<F>) -> Result<Entra> {
+fn entra<F: Fn(&str) -> Option<String>>(vars: &Vars<F>, has_alerts: bool) -> Result<Entra> {
     let word = |name: &str, default: &str| {
         let text = vars.or(name, default);
         check_word(name, &text).map(|()| text)
@@ -454,6 +631,13 @@ fn entra<F: Fn(&str) -> Option<String>>(vars: &Vars<F>) -> Result<Entra> {
     for client in &allowed_clients {
         check_word("ALLOWED_CLIENTS", client)?;
     }
+    let alert_role = |name: &str, default: &str| {
+        if has_alerts {
+            word(name, default).map(Some)
+        } else {
+            Ok(None)
+        }
+    };
     let entra = Entra {
         authority: vars.address("ENTRA_AUTHORITY", AUTHORITY)?,
         tenant_id: required("ENTRA_TENANT_ID")?,
@@ -461,11 +645,23 @@ fn entra<F: Fn(&str) -> Option<String>>(vars: &Vars<F>) -> Result<Entra> {
         scope: word("ENTRA_SCOPE", DEFAULT_SCOPE)?,
         role_ban: word("ROLE_BAN", DEFAULT_ROLE_BAN)?,
         role_stop: word("ROLE_STOP", DEFAULT_ROLE_STOP)?,
+        role_alert: alert_role("ROLE_ALERT", DEFAULT_ROLE_ALERT)?,
+        role_recipients: alert_role("ROLE_RECIPIENTS", DEFAULT_ROLE_RECIPIENTS)?,
         application_names,
         allowed_clients,
     };
-    if entra.role_ban == entra.role_stop {
-        return Err(error("ROLE_BAN and ROLE_STOP are two roles"));
+    let roles = [Some(&entra.role_ban), Some(&entra.role_stop)];
+    let roles = roles
+        .into_iter()
+        .chain([entra.role_alert.as_ref(), entra.role_recipients.as_ref()]);
+    let roles: Vec<&String> = roles.flatten().collect();
+    let is_twice = |(place, role): (usize, &&String)| roles[..place].contains(role);
+    if roles.iter().enumerate().any(is_twice) {
+        return Err(error(if has_alerts {
+            "ROLE_BAN, ROLE_STOP, ROLE_ALERT and ROLE_RECIPIENTS are four roles: no two have the same name"
+        } else {
+            "ROLE_BAN and ROLE_STOP are two roles"
+        }));
     }
     Ok(entra)
 }
@@ -737,6 +933,155 @@ mod tests {
             assert!(text.contains(expected), "{changed:?}: {text}");
         }
         assert!(message(read(&[])).contains("MODE is required"));
+    }
+
+    const ACCOUNT_SID: &str = "AC00000000000000000000000000000000";
+    const API_KEY: &str = "SK00000000000000000000000000000000";
+
+    /// What a Hammer needs in addition to tell people by SMS.
+    fn alert_vars() -> Vec<(&'static str, &'static str)> {
+        let alerts = [
+            ("ALERT_SMS", "twilio"),
+            ("ALERT_NAME", "North"),
+            ("ALERT_SENDER", "Hammer"),
+            ("TWILIO_ACCOUNT_SID", ACCOUNT_SID),
+            ("TWILIO_API_KEY", API_KEY),
+            ("TWILIO_API_SECRET", "hidden-word"),
+        ];
+        with(tenant_vars(), &alerts)
+    }
+
+    #[test]
+    fn a_hammer_tells_nobody_unless_it_is_set_up_to() {
+        let tenant = read_tenant(&tenant_vars()).expect("a configuration");
+        assert_eq!(tenant.alerting, None);
+        let SignIn::Entra(entra) = &tenant.sign_in else {
+            panic!("people sign in");
+        };
+        assert_eq!((&entra.role_alert, &entra.role_recipients), (&None, &None));
+        // what means something only with alerts is a mistake without them, not a Hammer that silently tells nobody
+        for stray in ALERT_VARIABLES {
+            let said = message(read(&with(tenant_vars(), &[(stray, "x")])));
+            assert!(
+                said.starts_with(stray) && said.contains("ALERT_SMS is not"),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn alerts_need_a_provider_and_a_name() {
+        let tenant = read_tenant(&alert_vars()).expect("a configuration");
+        let alerting = tenant.alerting.expect("alerts");
+        let Provider::Twilio(account) = &alerting.provider else {
+            panic!("Twilio");
+        };
+        assert_eq!(account.endpoint, twilio::ENDPOINT);
+        assert_eq!(
+            (account.sender.as_str(), account.api_key.as_str()),
+            ("Hammer", API_KEY)
+        );
+        assert_eq!(alerting.wording.name, "North");
+        assert_eq!(alerting.wording.language, Language::English);
+        assert_eq!(alerting.rules.max_per_hour, 20);
+        let SignIn::Entra(entra) = &tenant.sign_in else {
+            panic!("people sign in");
+        };
+        assert_eq!(entra.role_alert.as_deref(), Some("Hammer.Alert"));
+        assert_eq!(entra.role_recipients.as_deref(), Some("Hammer.Recipients"));
+        // nothing prints the secret
+        assert!(!format!("{alerting:?}").contains("hidden-word"));
+
+        let changed = with(
+            alert_vars(),
+            &[
+                ("TWILIO_ENDPOINT", "https://api.dublin.ie1.twilio.com/"),
+                ("ALERT_LANGUAGE", "de"),
+                ("ALERT_MAX_PER_HOUR", "5"),
+                ("ALERT_SENDER", "+447700900000"),
+                ("ROLE_ALERT", "Alert.Write"),
+            ],
+        );
+        let alerting = read_tenant(&changed).expect("a configuration").alerting;
+        let alerting = alerting.expect("alerts");
+        let Provider::Twilio(account) = &alerting.provider else {
+            panic!("Twilio");
+        };
+        assert_eq!(account.endpoint, "https://api.dublin.ie1.twilio.com");
+        assert_eq!(alerting.wording.language, Language::German);
+        assert_eq!(alerting.rules.max_per_hour, 5);
+
+        // half a configuration is said at the start
+        let refused: [(&[(&str, &str)], &str); 16] = [
+            (&[("ALERT_SMS", "sms")], "ALERT_SMS is 'twilio'"),
+            (&[("ALERT_SMS", "file")], "needs SIGN_IN=open"),
+            (&[("ALERT_NAME", "")], "ALERT_NAME is required"),
+            (
+                &[("ALERT_NAME", "A Hammer with a name much too long")],
+                "ALERT_NAME",
+            ),
+            (&[("ALERT_SENDER", "")], "ALERT_SENDER is required"),
+            (&[("ALERT_SENDER", "Somebody else")], "ALERT_SENDER"),
+            (
+                &[("TWILIO_ACCOUNT_SID", "")],
+                "TWILIO_ACCOUNT_SID is required",
+            ),
+            (
+                &[("TWILIO_ACCOUNT_SID", API_KEY)],
+                "TWILIO_ACCOUNT_SID is 'AC'",
+            ),
+            (&[("TWILIO_API_KEY", "")], "TWILIO_API_KEY is required"),
+            (
+                &[("TWILIO_API_KEY", ACCOUNT_SID)],
+                "TWILIO_API_KEY is the SID",
+            ),
+            (
+                &[("TWILIO_API_SECRET", "")],
+                "TWILIO_API_SECRET is required",
+            ),
+            (&[("TWILIO_ENDPOINT", "http://example.com")], "https://"),
+            (
+                &[("ALERT_SMS_FILE", "sms.jsonl")],
+                "ALERT_SMS_FILE is for development",
+            ),
+            (&[("ALERT_LANGUAGE", "fr")], "ALERT_LANGUAGE is"),
+            (&[("ALERT_MAX_PER_HOUR", "0")], "ALERT_MAX_PER_HOUR"),
+            (&[("ROLE_RECIPIENTS", "Hammer.Stop")], "four roles"),
+        ];
+        for (changed, expected) in refused {
+            let text = message(read(&with(alert_vars(), changed)));
+            assert!(text.contains(expected), "{changed:?}: {text}");
+            assert!(!text.contains("hidden-word"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_hammer_for_development_writes_its_sms_to_a_file() {
+        let vars = [
+            ("MODE", "tenant"),
+            ("SIGN_IN", "open"),
+            ("LISTEN", "127.0.0.1:8080"),
+            ("LIST_ACCESS", "open"),
+            ("OWN_SUBSCRIPTION", SUBSCRIPTION),
+            ("STORE", "state.json"),
+            ("ARM_FILE", "resources.json"),
+            ("ALERT_SMS", "file"),
+            ("ALERT_SMS_FILE", "sms.jsonl"),
+            ("ALERT_NAME", "Development"),
+        ];
+        let alerting = read_tenant(&vars).expect("a configuration").alerting;
+        let alerting = alerting.expect("alerts");
+        assert_eq!(alerting.provider, Provider::File("sms.jsonl".into()));
+        // it never sends anything real
+        let real = with(vars.to_vec(), &[("ALERT_SMS", "twilio")]);
+        assert!(message(read(&real)).contains("it sends no SMS"));
+        let with_key = with(vars.to_vec(), &[("TWILIO_API_KEY", API_KEY)]);
+        assert!(message(read(&with_key)).contains("TWILIO_API_KEY is for a Hammer that sends"));
+        let with_sender = with(vars.to_vec(), &[("ALERT_SENDER", "Hammer")]);
+        assert!(message(read(&with_sender)).contains("ALERT_SENDER is for a Hammer that sends"));
+        let mut no_file = vars.to_vec();
+        no_file.retain(|(name, _)| *name != "ALERT_SMS_FILE");
+        assert!(message(read(&no_file)).contains("ALERT_SMS_FILE is required"));
     }
 
     #[test]

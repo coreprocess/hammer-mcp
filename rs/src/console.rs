@@ -22,7 +22,10 @@ use crate::{
     config::{self, Console, ConsoleSignIn, Hammer},
     error::{ApiError, ApiResult},
     identity::bearer,
-    mcp::tools,
+    mcp::{
+        protocol::{UNKNOWN_TOOL, UNKNOWN_TOOL_CODE},
+        tools,
+    },
     web,
 };
 
@@ -77,6 +80,23 @@ async fn settings(State(state): State<Arc<ConsoleState>>) -> Json<Value> {
 #[derive(Deserialize)]
 struct Answer {
     result: Option<ToolResult>,
+    error: Option<Failure>,
+}
+
+/// How a Hammer says that it does not carry a call out at all.
+#[derive(Deserialize)]
+struct Failure {
+    #[serde(default)]
+    code: i64,
+    #[serde(default)]
+    message: String,
+}
+
+impl Failure {
+    /// A Hammer does not have every tool the console knows: an older one, or one that tells nobody by SMS.
+    fn is_unknown_tool(&self) -> bool {
+        self.code == UNKNOWN_TOOL_CODE && self.message == UNKNOWN_TOOL
+    }
 }
 
 #[derive(Deserialize)]
@@ -196,6 +216,13 @@ async fn call(
     let answer: Answer = serde_json::from_slice(&body)
         .map_err(|_| unreachable("it sent no answer to the call".into()))?;
     let Some(result) = answer.result else {
+        if answer
+            .error
+            .is_some_and(|failure| failure.is_unknown_tool())
+        {
+            let message = "This Hammer does not have this tool.";
+            return Err(ApiError::new(StatusCode::NOT_IMPLEMENTED, message));
+        }
         return Err(unreachable("it refused the call".into()));
     };
     if result.is_error {

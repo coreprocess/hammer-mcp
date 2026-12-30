@@ -89,6 +89,9 @@ export type Targets = v.InferOutput<typeof targets>;
 
 export type StopRefusal = 'invalid' | 'own_subscription' | 'excluded_subscription' | 'not_found';
 
+/** Whether the people on the list of a Hammer are told by SMS, or why not. */
+export type Queueing = 'queued' | 'limit' | 'no_recipients';
+
 const stopResult = v.object({
     /** `again`: Hammer had stopped it before, and it did not stay so. */
     accepted: v.array(v.object({ ...target.entries, subscription: v.string(), again: v.boolean() })),
@@ -98,6 +101,8 @@ const stopResult = v.object({
     refused: v.array(v.object({ target: v.string(), code: oneOfMany })),
     /** What is in the subscriptions of the call and is not stopped, because of its ID. */
     skipped: v.array(v.string()),
+    /** Only at a Hammer that tells people by SMS, and only when something was accepted. */
+    sms: v.optional(oneOfMany),
 });
 export type StopResult = v.InferOutput<typeof stopResult>;
 
@@ -106,6 +111,8 @@ const startResult = v.object({
     already: v.array(v.string()),
     cancelled: v.array(v.string()),
     not_stopped: v.array(v.string()),
+    /** Only at a Hammer that tells people by SMS, and only when the call changed something. */
+    sms: v.optional(oneOfMany),
 });
 export type StartResult = v.InferOutput<typeof startResult>;
 
@@ -145,6 +152,85 @@ export type Stopped = v.InferOutput<typeof stopped>;
 const stoppedList = v.object({ ...paged(stopped).entries, error: v.optional(v.string()) });
 export type StoppedList = v.InferOutput<typeof stoppedList>;
 
+/** How far the messages of one occasion got. `pending` ones wait to be sent, `sent` ones the provider took. */
+const tally = v.object({
+    sms: oneOfMany,
+    recipients: v.number(),
+    pending: v.number(),
+    sent: v.number(),
+    delivered: v.number(),
+    failed: v.number(),
+});
+export type Tally = v.InferOutput<typeof tally>;
+
+/** An alert that is open, or, with an end, one that is over. */
+const alert = v.object({
+    key: v.string(),
+    /** What the people on the list got. */
+    text: v.string(),
+    reason: v.string(),
+    by: who,
+    opened_at: v.string(),
+    /** Nothing when the Hammer does not keep the messages any more. */
+    sms: v.optional(tally),
+    ended_at: v.optional(v.string()),
+    ended_by: v.optional(who),
+    end_reason: v.optional(v.string()),
+    end_sms: v.optional(tally),
+});
+export type Alert = v.InferOutput<typeof alert>;
+
+/** `recipients` says how many people are on the list now. */
+const alertList = v.object({ ...paged(alert).entries, recipients: v.number() });
+export type AlertList = v.InferOutput<typeof alertList>;
+
+export type AlertOutcome = 'opened' | 'already_open';
+export type EndOutcome = 'ended' | 'not_open';
+/** `sms` and `recipients` only when the list was to be told: not for the end of an alert nobody was told about. */
+const alerted = v.object({
+    key: v.string(),
+    outcome: oneOfMany,
+    sms: v.optional(oneOfMany),
+    recipients: v.optional(v.number()),
+});
+export type Alerted = v.InferOutput<typeof alerted>;
+
+export type NoticeKind = 'stop' | 'start' | 'alert' | 'alert_ended' | 'stuck' | 'unseen' | 'runs_again' | 'test';
+export type Stage = 'queued' | 'sent' | 'delivered' | 'failed';
+export type Why = 'refused' | 'undelivered' | 'no_answer' | 'late' | 'removed';
+
+const recipient = v.object({
+    id: v.number(),
+    name: v.string(),
+    number: v.string(),
+    added_by: who,
+    added_at: v.string(),
+    /** The last message to this number: what it was about and how far it got. `code` is the provider's. */
+    last: v.optional(
+        v.object({
+            kind: oneOfMany,
+            at: v.string(),
+            stage: oneOfMany,
+            why: v.optional(oneOfMany),
+            code: v.optional(v.number()),
+        })
+    ),
+});
+export type Recipient = v.InferOutput<typeof recipient>;
+
+const recipientList = v.object({ recipients: v.array(recipient), capacity: v.number() });
+export type RecipientList = v.InferOutput<typeof recipientList>;
+
+export type AddOutcome = 'added' | 'already';
+export type RemoveOutcome = 'removed' | 'not_listed';
+export type TestOutcome = 'queued' | 'limit' | 'not_listed';
+/** `name` is the one the number is listed under: another one than the call gave when it was on the list already. */
+const added = v.object({ outcome: oneOfMany, id: v.number(), name: v.string() });
+export type Added = v.InferOutput<typeof added>;
+const removed = v.object({ outcome: oneOfMany });
+export type Removed = v.InferOutput<typeof removed>;
+const tested = v.object({ outcome: oneOfMany });
+
 /** A call a Hammer or the console refused or could not carry out; the message is in English. */
 export class ApiError extends Error {
     readonly status: number;
@@ -175,10 +261,18 @@ export function isSignInEnded(error: unknown): boolean {
     return error instanceof SignInEndedError || (error instanceof ApiError && error.status === 401);
 }
 
+/** What the console answers for a tool a Hammer does not have. */
+const NO_SUCH_TOOL = 501;
+
+/** Whether the Hammer does not have the tool: it is of an earlier version, or it has no alerts. */
+export function isToolMissing(error: unknown): boolean {
+    return error instanceof ApiError && error.status === NO_SUCH_TOOL;
+}
+
 /** Whether asking again cannot help. */
 export function isFinalError(error: unknown): boolean {
     const isRefused = error instanceof ApiError && error.status < 500 && error.status !== 429;
-    return isRefused || error instanceof SignInEndedError;
+    return isRefused || isToolMissing(error) || error instanceof SignInEndedError;
 }
 
 type TokenSource = (scope: string) => Promise<string | undefined>;
@@ -241,6 +335,7 @@ export type BanWish = { ips: string[]; hours: number; reason: string; allow_guar
 export type BanFilter = Paging & { search: string; ended: boolean };
 export type StopWish = { subscriptions?: string[]; resources?: string[]; reason: string };
 export type StartWish = { all?: boolean; subscriptions?: string[]; resources?: string[]; reason: string };
+export type AlertWish = { key: string; text: string; reason: string };
 
 export const api = {
     config: () => send('/config.json', config),
@@ -253,4 +348,13 @@ export const api = {
     stopped: (hammer: Hammer, ended: boolean, paging: Paging) =>
         call(hammer, 'list_stopped', stoppedList, { ended, ...paging }),
     start: (hammer: Hammer, wish: StartWish) => call(hammer, 'start', startResult, wish),
+    alerts: (hammer: Hammer, ended: boolean, paging: Paging) =>
+        call(hammer, 'list_alerts', alertList, { ended, ...paging }),
+    alert: (hammer: Hammer, wish: AlertWish) => call(hammer, 'alert', alerted, wish),
+    endAlert: (hammer: Hammer, key: string, reason: string) => call(hammer, 'end_alert', alerted, { key, reason }),
+    recipients: (hammer: Hammer) => call(hammer, 'list_recipients', recipientList, {}),
+    addRecipient: (hammer: Hammer, name: string, number: string) =>
+        call(hammer, 'add_recipient', added, { name, number }),
+    removeRecipient: (hammer: Hammer, number: string) => call(hammer, 'remove_recipient', removed, { number }),
+    testRecipient: (hammer: Hammer, number: string) => call(hammer, 'test_recipient', tested, { number }),
 };

@@ -1,6 +1,7 @@
 import { Checkbox, Field, Input, makeStyles, Text, Textarea, tokens } from '@fluentui/react-components';
 import { useState } from 'react';
 import { api } from '../api.ts';
+import { askEach } from '../askEach.ts';
 import { useWords } from '../language/LanguageContext.tsx';
 import { named } from '../language/named.ts';
 import { usePerson } from '../signin/SignInContext.ts';
@@ -12,7 +13,7 @@ import { Refusals } from '../ui/Refusals.tsx';
 import { Section } from '../ui/Section.tsx';
 import { useLayoutStyles } from '../ui/useLayoutStyles.ts';
 import { addressesIn } from './addresses.ts';
-import { askEach, bannedIn, guardedIn, isComplete, type Outcome } from './outcomes.ts';
+import { bannedIn, guardedIn, isComplete, type Outcome } from './outcomes.ts';
 
 const MAX_REASON = 200;
 const MAX_HOURS = 168;

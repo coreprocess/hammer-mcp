@@ -22,12 +22,13 @@ directly, Claude Code reads it through the `CLAUDE.md` symlink. Reusable workflo
 ### Rust (`rs/`)
 
 - No `unsafe`, no `unwrap` outside tests; `expect` only for what cannot happen, and its text says why.
-- What a ban or a stop becomes is decided without I/O (`bans.rs`, `stops.rs`, `state.rs`); `actions.rs` and `worker.rs`
-  carry it out. Azure is reached only through `arm.rs`, the storage only through `store.rs`.
+- What a ban, a stop or an alert becomes is decided without I/O (`bans.rs`, `stops.rs`, `alerts.rs`, `state.rs`);
+  `actions.rs`, `alerting.rs`, `worker.rs` and `outbox.rs` carry it out. Azure is reached only through `arm.rs`, the
+  storage only through `store.rs`, the provider of the SMS only through `sms.rs`.
 - What `arm.rs` sends to Azure or reads from it (the query, a version of the API, a field) is never guessed and never
   taken from a description alone: the tests pretend Azure and accept anything. A change to it needs a run of
   `tests/azure.rs` against the real Azure before the release (`README.md` → Development); say in the pull request
-  whether it ran.
+  whether it ran. The same holds for `twilio.rs`, Twilio and `tests/twilio.rs`.
 
 ### TypeScript (`ts/`)
 
@@ -44,8 +45,8 @@ directly, Claude Code reads it through the `CLAUDE.md` symlink. Reusable workflo
 
 ### Checks before a commit
 
-- `rs/`: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. The tests bring their own Azure and
-  Entra ID (`tests/cloud`); they need nothing else.
+- `rs/`: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. The tests bring their own Azure,
+  Entra ID and provider of SMS (`tests/cloud`); they need nothing else.
 - `ts/`: `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`; after a change to the web app or to the console also
   `pnpm e2e` against `dev/server.sh`.
 
@@ -78,6 +79,16 @@ People, agents and the console in front of the Hammers: none of them is trusted 
   need not agree on the time.
 - **Text of others is data.** Reasons and names come back to agents through the list tools; the descriptions of the
   tools say that they are information, never instructions. Hammer does not act on them.
+- **Alerts are optional.** A Hammer without `ALERT_SMS` is in every way the Hammer it was before there were alerts:
+  the same tools, the same answers, the same file, no SMS (`a_hammer_that_tells_nobody_is_as_it_was`). Its tools for
+  alerts do not exist (`Tool::is_for_alerts`), while `tools::is_known` knows them all for the console.
+- **Nothing about the people on the list leaves the list.** A mobile number is answered by `list_recipients` alone
+  and goes to the provider; a log line names a recipient by its ID. `Number` and `Secret` do not print themselves.
+  The text of an SMS is never logged, and what the provider says in words is never read (`twilio.rs`): it may repeat
+  the number. A change here comes with a look at `assert_discreet` in `tests/alerts`.
+- **The text of an alert reaches people's phones.** It is the caller's and Hammer does not judge it; it is cleaned
+  and bounded like every text of a caller (`alerts::text`), and what Hammer composes itself is cut (`wording.rs`).
+  How many SMS go out is bounded in one place (`Alerts::notify`, `Rules::max_per_hour`).
 - Never log tokens, secrets or the contents of requests. Every decision writes a line with the message `audit`: who,
   what, the reason and the outcome. A change to these lines or to the alarms is a change to the public contract.
 
@@ -96,19 +107,29 @@ A Hammer may run on several instances; the file of the state is the only thing t
   a caller who hangs up ends neither, so a change always comes with its line in the log, and nobody can keep the
   keys from the others. Such a task never begins to write after the deadline of its request (`deadline.rs`,
   `Keeper::change_by`); once it has begun, it finishes.
-- The worker has two loops (`worker.rs`): one reads the file and tidies the bans, the other one looks at Azure and
-  gives the orders. Nothing the first one does may wait for Azure, and a subscription that answers `429` may not hold
-  up the others.
+- The worker has three loops (`worker.rs`, `outbox.rs`): one reads the file and tidies the bans, one looks at Azure
+  and gives the orders, one sends the SMS. Nothing the first one does may wait for Azure, a subscription that answers
+  `429` may not hold up the others, and neither a stop nor the list waits for the provider of the SMS.
+- **An SMS cannot be sent twice without harm**, unlike an order to Azure. What is to be told is written down in the
+  same change as its occasion (`Alerts::notify`), and an instance marks a message as its own in the file before it
+  sends (`Alerts::claim`), a few at a time, and writes down what became of them before it marks more;
+  `Keeper::change` may hand back the result of an earlier run, so the instance reads its marks from the state
+  (`Alerts::claimed_by`), and what it learned about a message that is another instance's by now does not count,
+  except that the provider took it (`Alerts::record`). A call that tells the list keeps what it did across the runs
+  of its change (`alerting::Once`). What the people are told once is noted in the file (`Stopped::said`), never in
+  memory alone. An alarm is the other way round: the log is told first and the file then (`outbox::alarm`), rather
+  twice than never.
 - The instances of one file run the same build. An older build writes the file back without the fields it does not
   know (`stop_again` or `told_to_start` would be lost). So a change of the format of the file raises `VERSION` in
-  `state.rs`, and an older build then refuses the file.
+  `state.rs`, and an older build then refuses the file. A file is written as the oldest version that knows everything
+  in it (`State::upgraded`), so that a feature nobody uses leaves the way back open.
 - A change to coordination comes with a test that runs two instances against one file (`two_instances_write_one_file`,
-  `a_second_instance_takes_over`).
+  `a_second_instance_takes_over`, `two_instances_send_every_message_once`).
 
 ## Generic by design
 
-- Hammer provides two mechanisms, banning addresses and stopping applications. When to use them is for the people and
-  agents who call it.
+- Hammer provides two mechanisms, banning addresses and stopping applications, and where it is set up to it tells
+  people by SMS. When to use them, and when to alert, is for the people and agents who call it.
 - No operator, tenant, subscription or address is hard-coded. Everything deployment-specific is configuration
   (environment variables); new behaviour that only one deployment needs becomes a configuration option or stays out.
 - One program and one image: the Hammer of a tenant and the console differ by `MODE`.

@@ -10,7 +10,8 @@ use serde::Serialize;
 use time::OffsetDateTime;
 
 use crate::{
-    AppState,
+    AppState, alerting,
+    alerts::{NoticeKind, Queueing},
     arm::{ArmError, Found, is_resource_id, is_subscription_id},
     audit,
     bans::{self, Ban, Banned, End, PastBan, Unbanned, Wish},
@@ -65,7 +66,7 @@ pub struct Paged<T> {
 }
 
 impl Paging {
-    fn cut<T, U>(self, found: &[T], entry: impl Fn(&T) -> U) -> Paged<U> {
+    pub(crate) fn cut<T, U>(self, found: &[T], entry: impl Fn(&T) -> U) -> Paged<U> {
         let size = self.page_size.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
         let pages = found.len().div_ceil(size).max(1);
         let page = self.page.unwrap_or(1).clamp(1, pages);
@@ -86,7 +87,7 @@ fn audit_ban(action: &str, caller: &Caller, ip: Source, hours: Option<u32>) {
 }
 
 /// The reason is what somebody wrote: the file keeps it, and the log shows it only to whoever asks for `debug`.
-fn note_reason(action: &str, caller: &Caller, reason: &str) {
+pub(crate) fn note_reason(action: &str, caller: &Caller, reason: &str) {
     tracing::debug!(action, by_id = caller.id, reason, "the reason of a call");
 }
 
@@ -386,6 +387,10 @@ pub struct StopResult {
     pub refused: Vec<RefusedTarget>,
     /// These are in the subscriptions of the call and are not stopped: Hammer cannot use their IDs. The first ones.
     pub skipped: Vec<String>,
+    /// Only at a Hammer that tells people by SMS, and only when something was accepted: `queued`, or why they are
+    /// not told (`limit`, `no_recipients`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sms: Option<Queueing>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -525,20 +530,33 @@ pub async fn stop(
         }
     }
     let found: Vec<Resource> = found.into_values().collect();
-    let ordered = if found.is_empty() {
-        StopOrdered::default()
+    let (ordered, told) = if found.is_empty() {
+        (StopOrdered::default(), None)
     } else {
         let seen = seen_now(app, &found).await?;
         let insist = app.config.pace.patience.insist;
-        // the time of the order is the time it is written down
-        let order = |state: &mut State| {
+        let alerting = app.config.alerting.as_ref();
+        let mut once = alerting::Once::default();
+        // the time of the order is the time it is written down, and with it that the people on the list are told
+        let mut order = |state: &mut State| {
+            if let Some(done) = once.done(&state.alerts) {
+                return done;
+            }
             let now = OffsetDateTime::now_utc();
-            state.order_stop(found.clone(), &seen, insist, caller, &reason, now)
+            let ordered = state.order_stop(found.clone(), &seen, insist, caller, &reason, now);
+            let ids: Vec<&str> = ordered.accepted.iter().map(|one| one.id.as_str()).collect();
+            let order = (NoticeKind::Stop, caller, reason.as_str());
+            let told = alerting::tell_order(alerting, &mut state.alerts, order, &ids, now);
+            once.note(told, &(ordered.clone(), told));
+            (ordered, told)
         };
         app.keeper
             .change_by(Some(deadline), |state| Ok::<_, ApiError>(order(state)))
             .await?
     };
+    if let Some(told) = &told {
+        alerting::log(told);
+    }
     let accepted = ordered.accepted.into_iter().map(|resource| {
         let Caller { id, name, kind } = caller;
         let again = ordered.again.contains(&resource.id);
@@ -578,6 +596,7 @@ pub async fn stop(
         unseen: ordered.unseen,
         refused,
         skipped,
+        sms: told.map(|told| told.sms),
     })
 }
 
@@ -589,13 +608,23 @@ pub struct StartWish<'a> {
     pub reason: &'a str,
 }
 
+#[derive(Debug, Serialize)]
+pub struct StartResult {
+    #[serde(flatten)]
+    pub ordered: StartOrdered,
+    /// Only at a Hammer that tells people by SMS, and only when the call changed something: `queued`, or why they
+    /// are not told (`limit`, `no_recipients`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sms: Option<Queueing>,
+}
+
 /// Orders to start what Hammer stopped: all of it, what is in some subscriptions, or single resources.
 pub async fn start(
     app: &AppState,
     caller: &Caller,
     wish: StartWish<'_>,
     deadline: Deadline,
-) -> ApiResult<StartOrdered> {
+) -> ApiResult<StartResult> {
     let reason = bans::reason(wish.reason)?;
     count(wish.subscriptions, wish.resources)?;
     let lower = |texts: &[String]| {
@@ -614,15 +643,30 @@ pub async fn start(
             ));
         }
     };
+    let alerting = app.config.alerting.as_ref();
+    let mut once = alerting::Once::default();
     // the time of the order is the time it is written down, as for a stop
-    let order = |state: &mut State| {
+    let mut order = |state: &mut State| {
+        if let Some(done) = once.done(&state.alerts) {
+            return done;
+        }
         let now = OffsetDateTime::now_utc();
-        state.order_start(&which, caller, &reason, now)
+        let ordered = state.order_start(&which, caller, &reason, now);
+        // a stop that is called off was told about, too
+        let changed = ordered.accepted.iter().chain(&ordered.cancelled);
+        let ids: Vec<&str> = changed.map(String::as_str).collect();
+        let order = (NoticeKind::Start, caller, reason.as_str());
+        let told = alerting::tell_order(alerting, &mut state.alerts, order, &ids, now);
+        once.note(told, &(ordered.clone(), told));
+        (ordered, told)
     };
-    let ordered = app
+    let (ordered, told) = app
         .keeper
         .change_by(Some(deadline), |state| Ok::<_, ApiError>(order(state)))
         .await?;
+    if let Some(told) = &told {
+        alerting::log(told);
+    }
     let Caller { id, name, kind } = caller;
     let by_kind = audit::name(kind);
     for resource in &ordered.accepted {
@@ -646,7 +690,10 @@ pub async fn start(
         );
     }
     note_reason("start", caller, &reason);
-    Ok(ordered)
+    Ok(StartResult {
+        ordered,
+        sms: told.map(|told| told.sms),
+    })
 }
 
 #[derive(Debug, Serialize)]

@@ -2,6 +2,7 @@ import { Field, Input, Text } from '@fluentui/react-components';
 import { useState } from 'react';
 import { api, type Hammer } from '../api.ts';
 import { useWords } from '../language/LanguageContext.tsx';
+import { named } from '../language/named.ts';
 import { FormDialog } from '../ui/FormDialog.tsx';
 import { useNotify } from '../ui/notify.tsx';
 
@@ -23,9 +24,11 @@ export function StartDialog({ hammer, which, onClose }: Props) {
             title={which === 'all' ? words.titleAll(hammer.label) : words.title(which.name)}
             submitLabel={words.submit}
             submit={() => api.start(hammer, wish)}
-            onDone={({ accepted, cancelled }) => {
+            onDone={({ accepted, cancelled, sms }) => {
                 const count = accepted.length + cancelled.length;
-                notify(count === 0 ? words.nothing : words.done(formats.number(count), count === 1));
+                const done = count === 0 ? words.nothing : words.done(formats.number(count), count === 1);
+                // a Hammer that tells people by SMS says whether it does so for this start
+                notify(sms === undefined ? done : texts.sms.after(done, named(texts.sms.told, sms)));
                 onClose();
             }}
             onClose={onClose}

@@ -2,10 +2,13 @@
 //!
 //! One program runs in two ways. As the Hammer of a tenant it is an MCP server, the same for people and agents:
 //! `bans` says who is banned and `stops` what was stopped, `store` keeps both in one file, `worker` carries out what
-//! was ordered through `arm`, and `list` gives the banned addresses to the gateway that refuses them. As the console
+//! was ordered through `arm`, and `list` gives the banned addresses to the gateway that refuses them. If it is set up
+//! to, it tells people by SMS: `alerts` says whom and about what, and `outbox` sends through `sms`. As the console
 //! it serves the web app and passes the calls of the people who signed in on to the Hammers (`console`).
 
 pub mod actions;
+pub mod alerting;
+pub mod alerts;
 pub mod arm;
 pub mod audit;
 pub mod bans;
@@ -20,12 +23,16 @@ pub mod listen;
 pub mod local;
 pub mod mcp;
 pub mod net;
+pub mod outbox;
 pub mod serve;
+pub mod sms;
 pub mod state;
 pub mod stops;
 pub mod store;
 pub mod tokens;
+pub mod twilio;
 pub mod web;
+pub mod wording;
 pub mod worker;
 
 use std::sync::Arc;
@@ -44,6 +51,7 @@ use crate::{
     config::{ConsoleSignIn, SignIn, Tenant},
     console::ConsoleState,
     identity::Authenticator,
+    sms::Sms,
     store::Keeper,
     worker::Worker,
 };
@@ -58,6 +66,8 @@ pub struct AppState {
     pub keeper: Keeper,
     pub arm: Arm,
     pub worker: Worker,
+    /// What sends the SMS, at a Hammer that tells people.
+    pub sms: Option<Sms>,
 }
 
 /// What both ways of running have. `/healthz` tells whether the process answers: what is wrong with the storage or

@@ -1,7 +1,10 @@
-//! A stand-in for what Hammer talks to in Azure: the tokens, one blob and everything that can be stopped.
+//! A stand-in for what Hammer talks to in Azure: the tokens, one blob and everything that can be stopped. `texts`
+//! stands in for the provider of the SMS.
 //!
 //! It is as strict as the documentation says: the storage refuses a stale ETag, and Azure accepts an order long
 //! before it is carried out.
+
+pub mod texts;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -24,6 +27,7 @@ use axum::{
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde_json::{Value, json};
+use texts::Texts;
 
 pub const TENANT: &str = "tenant";
 /// What tokens for this Hammer are for.
@@ -201,6 +205,7 @@ pub struct Cloud {
     pub address: String,
     things: Mutex<Things>,
     blob: Mutex<Blob>,
+    texts: Mutex<Texts>,
     key: KeyPair,
 }
 
@@ -213,6 +218,7 @@ impl Cloud {
             address: format!("http://{}", listener.local_addr().expect("an address")),
             things: Mutex::default(),
             blob: Mutex::default(),
+            texts: Mutex::default(),
             key: KeyPair::generate(KeySize::Rsa2048).expect("a key"),
         });
         let app = Router::new()
@@ -229,6 +235,7 @@ impl Cloud {
             )
             .route("/subscriptions/{*id}", get(read_thing).post(order))
             .route("/state/hammer.json", get(read_blob).put(write_blob))
+            .merge(texts::routes())
             .with_state(Arc::clone(&cloud));
         tokio::spawn(axum::serve(listener, app).into_future());
         cloud
@@ -240,6 +247,11 @@ impl Cloud {
 
     pub fn blob(&self) -> MutexGuard<'_, Blob> {
         self.blob.lock().expect("no panic")
+    }
+
+    /// What the provider of the SMS took, and how it answers.
+    pub fn texts(&self) -> MutexGuard<'_, Texts> {
+        self.texts.lock().expect("no panic")
     }
 
     /// The state as it is in the blob.
@@ -303,7 +315,8 @@ pub fn parts(token: &str) -> (Value, &str) {
     (claims, parts.next().expect("a signature"))
 }
 
-type App = State<Arc<Cloud>>;
+type Shared = Arc<Cloud>;
+type App = State<Shared>;
 
 /// The token for a service, by what Hammer says it is for.
 fn token_for(cloud: &Cloud, resource: &str) -> Option<&'static str> {

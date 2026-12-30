@@ -1,5 +1,6 @@
 //! The whole server against a stand-in for Azure and for Microsoft Entra ID.
 
+mod alerts;
 mod cloud;
 
 use std::{
@@ -17,6 +18,7 @@ use axum::{
 use cloud::{APPLICATION, AUDIENCE, Cloud, Sort, TENANT, VOUCHING, forged, parts};
 use hammer::{
     AppState,
+    alerts::Sending,
     config::{Config, Mode, Pace, Place},
     console::ConsoleState,
     deadline::Deadline,
@@ -53,6 +55,14 @@ const PACE: Pace = Pace {
         others: PATIENCE,
         settle: Duration::from_millis(200),
         insist: PATIENCE,
+    },
+    sending: Sending {
+        claim: Duration::from_secs(2),
+        retry: Duration::from_millis(40),
+        attempts: 3,
+        ask_for: PATIENCE,
+        takes: Duration::from_millis(300),
+        fresh: Duration::from_secs(60 * 60),
     },
 };
 
@@ -274,6 +284,12 @@ impl Log {
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).expect("JSON"));
         lines.filter(|line| line[field] == value).collect()
+    }
+
+    /// Everything that was logged.
+    fn text(&self) -> String {
+        let text = self.0.lock().expect("no panic").clone();
+        String::from_utf8(text).expect("a text")
     }
 
     /// What the audit says about one kind of action.
@@ -701,6 +717,75 @@ async fn the_sign_in_decides_who_may_do_what() {
         let (status, _) = strict.status_with(Some(token)).await;
         assert_ne!(status, 200, "case {case}");
     }
+
+    // a Hammer that tells people by SMS has two more roles, the same for people and agents: one opens and ends
+    // alerts, one keeps the list; reading the alerts comes with any role, reading the list only with its own
+    let telling = Server::beside(cloud, &alerts::telling(cloud, &[]));
+    let alert =
+        json!({"key": "case-1", "text": "Somebody has to look", "reason": "I cannot stop it"});
+    let end = json!({"key": "case-1", "reason": "over"});
+    let person = json!({"name": "Night Shift", "number": "+447700900001"});
+    let number = json!({"number": "+447700900001"});
+    let nothing = json!({});
+    for is_person in [true, false] {
+        let with_role = |role: &str| {
+            let change = |claims: &mut Value| claims["roles"] = json!([role]);
+            if is_person {
+                cloud.person(change)
+            } else {
+                cloud.application(change)
+            }
+        };
+        let only_ban = with_role("Hammer.Ban");
+        let (only_alert, only_list) = (with_role("Hammer.Alert"), with_role("Hammer.Recipients"));
+        for token in [&only_ban, &only_alert, &only_list] {
+            let listed = telling.call_as(token, "list_alerts", nothing.clone()).await;
+            assert!(listed.is_ok(), "{listed:?}");
+        }
+        let (alerts, list) = ("Hammer.Alert", "Hammer.Recipients");
+        for (token, tool, arguments, role) in [
+            (&only_ban, "alert", &alert, alerts),
+            (&only_ban, "end_alert", &end, alerts),
+            (&only_ban, "list_recipients", &nothing, list),
+            (&only_list, "alert", &alert, alerts),
+            (&only_list, "end_alert", &end, alerts),
+            (&only_list, "stop", &stop_shop(), "Hammer.Stop"),
+            (&only_alert, "list_recipients", &nothing, list),
+            (&only_alert, "add_recipient", &person, list),
+            (&only_alert, "remove_recipient", &number, list),
+            (&only_alert, "test_recipient", &number, list),
+            (&only_alert, "ban_ips", &ban(&["198.18.5.2"]), "Hammer.Ban"),
+        ] {
+            let error = telling.call_as(token, tool, arguments.clone()).await;
+            let error = error.expect_err("it is refused");
+            assert_eq!(
+                error,
+                format!("Your sign-in lacks the role {role}."),
+                "{tool}"
+            );
+        }
+        for (token, tool, arguments) in [
+            (&only_list, "add_recipient", &person),
+            (&only_list, "list_recipients", &nothing),
+            (&only_list, "test_recipient", &number),
+            (&only_alert, "alert", &alert),
+            (&only_alert, "end_alert", &end),
+            (&only_list, "remove_recipient", &number),
+        ] {
+            let done = telling.call_as(token, tool, arguments.clone()).await;
+            assert!(done.is_ok(), "{tool}: {done:?}");
+        }
+        // where nobody is told, these are no roles: such a sign-in has no right at all
+        for token in [&only_alert, &only_list] {
+            assert_eq!(server.status_with(Some(token)).await.0, 403);
+        }
+    }
+    assert!(server.cloud.things().orders.is_empty());
+}
+
+/// The arguments of a stop of everything in the shop.
+fn stop_shop() -> Value {
+    json!({"subscriptions": [SHOP], "reason": "attack"})
 }
 
 #[tokio::test]
@@ -2413,7 +2498,11 @@ struct Console {
 
 impl Console {
     async fn start(variables: &[(&str, &str)]) -> Self {
-        let hammer = Server::start().await;
+        Self::before(Server::start().await, variables).await
+    }
+
+    /// A console in front of this Hammer.
+    async fn before(hammer: Server, variables: &[(&str, &str)]) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a port");
