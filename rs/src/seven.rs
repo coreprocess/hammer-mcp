@@ -13,6 +13,8 @@
 //! - The documentation does not say with which HTTP status a refusal comes, so the return code decides wherever
 //!   there is one, and the HTTP status only where there is none. Some answers are the return code alone: asked on
 //!   2026-12-31 with a key that is none, the gateway answered both requests with `200` and `"900"`.
+//! - seven takes a message to a number that cannot exist (`tests/seven.rs`, 2026-12-31): such a message fails at
+//!   the delivery and not at the request.
 //! - Return code `600` is "an error has occurred during sending": nobody knows whether the message is on its way.
 //!   seven offers nothing that would tell it a request is a repetition. Its account setting that refuses the same
 //!   text to the same number within 180 seconds (`402`) would also refuse what Hammer means to send twice, a second

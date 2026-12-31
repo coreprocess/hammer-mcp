@@ -825,8 +825,13 @@ LIVE_SEVEN_API_KEY=… LIVE_SEVEN_SENDER=Hammer LIVE_SEVEN_TO=+… \
 
 Run the one of a provider before a release whenever `rs/src/twilio.rs` or `rs/src/seven.rs` changed what goes to it
 or what is read from its answers, and before a deployment with an account, a region or a sender that was not checked
-yet. **Neither has run so far.** Until the one of a provider has, sending through it is built and not proven: switch
-the alerts on nowhere before, and take that out of this paragraph when it ran.
+yet.
+
+The one of seven ran on 2026-12-31, against an account seven had not verified yet: seven took the messages and the
+same text twice, they arrived, and seven said so when it was asked. It also took the message to a number that is
+none, where the check expected a refusal then; what the check does since, and its part about a wrong key, have not
+run. **The one of Twilio has not run so far.** Until it has, sending through Twilio is built and not proven: switch
+the alerts on nowhere with it before, and take that out of this paragraph when it ran.
 
 The workflow of this repository is in [`PROJECT.md`](PROJECT.md), the rules for code in [`AGENTS.md`](AGENTS.md).
 
