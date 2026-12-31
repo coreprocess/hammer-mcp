@@ -1,4 +1,21 @@
-import type { Azure, BanRefusal, CallerKind, Outcome, Phase, ResourceKind, StopRefusal } from '../api.ts';
+import type {
+    AddOutcome,
+    AlertOutcome,
+    Azure,
+    BanRefusal,
+    CallerKind,
+    EndOutcome,
+    NoticeKind,
+    Outcome,
+    Phase,
+    Queueing,
+    RemoveOutcome,
+    ResourceKind,
+    Stage,
+    StopRefusal,
+    TestOutcome,
+    Why,
+} from '../api.ts';
 import type { Appearance } from '../appearance.ts';
 
 const addresses = (count: string, isOne: boolean) => (isOne ? '1 address' : `${count} addresses`);
@@ -46,6 +63,7 @@ export const en = {
         areas: 'Areas',
         bans: 'Bans',
         shutdown: 'Shutdown',
+        alerts: 'Alerts',
         ban: 'Ban IPs',
         account: (name: string) => `Account of ${name}`,
         signOut: 'Sign out',
@@ -222,6 +240,174 @@ export const en = {
         submit: 'Start',
         done: (count: string, isOne: boolean) => (isOne ? 'Starting 1 resource' : `Starting ${count} resources`),
         nothing: 'Nothing was left to start',
+    },
+
+    sms: {
+        told: {
+            queued: 'The people on the list are told by SMS.',
+            limit: 'Nobody is told by SMS: this Hammer sent too many in the last hour.',
+            no_recipients: 'Nobody is told by SMS: nobody is on the list.',
+        } as Record<Queueing, string>,
+        after: (done: string, told: string) => `${done}. ${told}`,
+        delivered: (delivered: string, recipients: string) => `${delivered} of ${recipients} delivered`,
+        pending: (count: string) => `${count} not sent yet`,
+        sent: (count: string) => `${count} on the way`,
+        failed: (count: string) => `${count} failed`,
+        notSent: {
+            limit: 'Not sent, too many SMS in the last hour',
+            no_recipients: 'Not sent, nobody was on the list',
+        } as Record<Exclude<Queueing, 'queued'>, string>,
+        forgotten: 'Not kept any more',
+    },
+
+    alerts: {
+        title: 'Alerts',
+        explanation:
+            'An alert reaches the people on the list of a tenant by SMS, at once and at any hour. It stays open until somebody ends it; then they are told that it is over. Hammer tells them, too, when something is stopped or started.',
+        views: 'What to show',
+        open: 'Open',
+        ended: 'Ended',
+        recipients: 'Recipients',
+        notSetUp: 'Alerts are not set up at this tenant.',
+        raise: 'Open an alert',
+        alert: 'Alert',
+        openedBy: 'Opened by',
+        since: 'Opened',
+        openedAt: (time: string) => `opened ${time}`,
+        sms: 'SMS',
+        endedBy: 'Ended by',
+        endedAt: 'Ended',
+        actions: 'Action',
+        end: 'End',
+        endOne: (key: string) => `End ${key}`,
+        none: 'No alert is open.',
+        noneEnded: 'No alert has ended yet.',
+        count: (count: string, isOne: boolean) => (isOne ? '1 open alert' : `${count} open alerts`),
+        countEnded: (count: string, isOne: boolean) => (isOne ? '1 ended alert' : `${count} ended alerts`),
+        onList: (count: string, isOne: boolean) =>
+            isOne ? '1 person is on the list.' : `${count} people are on the list.`,
+        nobodyOnList: 'Nobody is on the list: an alert reaches no phone.',
+        onOpening: 'Alert',
+        onEnd: 'End',
+    },
+
+    alert: {
+        title: (tenant: string) => `Open an alert at ${tenant}?`,
+        text: 'Every person on the list of this tenant gets your text as an SMS, at once and at any hour. An alert is for what cannot wait until the morning.',
+        key: 'Key',
+        keyHint:
+            'What the alert is called, such as the number of the case: letters, digits and - _ . : # /. There is one open alert per key.',
+        message: 'Text',
+        messageHint:
+            'Hammer puts its name in front and changes nothing else. Above 160 characters with that name, or 70 with a character outside the SMS alphabet, it is sent in several parts.',
+        length: (count: string, most: string) => `${count} of ${most} characters`,
+        inParts: (length: string, parts: string) => `${length}, sent in at least ${parts} parts`,
+        withForeign: (length: string, character: string) => `${length}. “${character}” is outside the SMS alphabet.`,
+        submit: 'Alert',
+        done: (key: string) => `Alert ${key} opened`,
+        result: 'What became of it',
+        outcomes: {
+            opened: 'The alert is open.',
+            already_open: 'An alert with this key is open already. Nothing was sent again.',
+        } as Record<AlertOutcome, string>,
+        again: 'Open it again with the same key as soon as that is mended: then it is sent.',
+    },
+
+    endAlert: {
+        title: (key: string) => `End the alert ${key}?`,
+        text: (tenant: string) => `The people on the list of ${tenant} get an SMS that it is over.`,
+        textUntold: 'Nobody was told about this alert, so nobody is told that it is over either.',
+        reasonHint: 'The people on the list read it in the SMS, with your name.',
+        done: (key: string) => `Alert ${key} ended`,
+        doneUntold: (key: string) => `Alert ${key} ended. Nobody had been told about it, so no SMS was sent.`,
+        result: 'What became of it',
+        outcomes: {
+            ended: 'The alert is ended.',
+            not_open: 'No alert with this key is open any more.',
+        } as Record<EndOutcome, string>,
+    },
+
+    recipients: {
+        explanation:
+            'These people get an SMS when an alert is opened or ended, when something is stopped or started, and when something Hammer stopped does not stay so. Each tenant has its own list.',
+        notAllowed: 'Your sign-in may not see who is on the list of this tenant.',
+        add: 'Add a recipient',
+        name: 'Name',
+        number: 'Number',
+        addedBy: 'Added by',
+        last: 'Last SMS',
+        actions: 'Actions',
+        none: 'Nobody is on the list.',
+        count: (count: string, isOne: boolean, capacity: string) =>
+            `${isOne ? '1 recipient' : `${count} recipients`}, at most ${capacity}`,
+        noLast: 'None yet',
+        kinds: {
+            stop: 'Stop',
+            start: 'Start',
+            alert: 'Alert',
+            alert_ended: 'End of an alert',
+            stuck: 'A stop does not get through',
+            unseen: 'A stop was given up',
+            runs_again: 'Something runs again',
+            test: 'Test',
+        } as Record<NoticeKind, string>,
+        stages: {
+            queued: 'waiting',
+            sent: 'on the way',
+            delivered: 'delivered',
+            failed: 'failed',
+        } as Record<Stage, string>,
+        whys: {
+            refused: 'the provider refused it',
+            undelivered: 'it did not arrive',
+            no_answer: 'the provider did not answer',
+            late: 'it could not be sent in time',
+            removed: 'removed from the list before it was sent',
+        } as Record<Why, string>,
+        code: (code: string) => `code ${code}`,
+        test: 'Test SMS',
+        testOne: (name: string) => `Send a test SMS to ${name}`,
+        remove: 'Remove',
+        removeOne: (name: string) => `Remove ${name}`,
+        differs: (tenant: string) => `This list differs from the one of ${tenant}.`,
+        missingHere: 'Missing here:',
+        missingThere: (tenant: string) => `Missing at ${tenant}:`,
+        everywhere: 'At all tenants that have alerts',
+        everywhereHint: (tenants: string) => `Also at ${tenants}.`,
+        result: 'What became of it',
+    },
+
+    addRecipient: {
+        title: (tenant: string) => `Add a recipient at ${tenant}`,
+        text: 'Whoever is on the list gets an SMS at any hour. Add only people who know that, and send a test afterwards.',
+        name: 'Name',
+        number: 'Mobile number',
+        numberHint: 'In the international form: + and 8 to 15 digits, such as +44 7700 900123.',
+        submit: 'Add',
+        done: (name: string) => `${name} added`,
+        outcomes: { added: 'Added.' } as Record<Exclude<AddOutcome, 'already'>, string>,
+        already: (name: string) => `Was on the list already, as ${name}.`,
+    },
+
+    removeRecipient: {
+        title: (name: string) => `Remove ${name} from the list?`,
+        text: (number: string, tenant: string) => `${number} gets no SMS of ${tenant} any more.`,
+        done: (name: string) => `${name} removed`,
+        outcomes: { removed: 'Removed.', not_listed: 'Was not on the list.' } as Record<RemoveOutcome, string>,
+    },
+
+    testSms: {
+        title: (name: string) => `Send a test SMS to ${name}?`,
+        text: (number: string, tenant: string) =>
+            `${number} gets an SMS that says that the alerts of ${tenant} reach this number. It counts towards the limit of the hour.`,
+        submit: 'Send',
+        done: (name: string) => `The test SMS to ${name} is on its way`,
+        result: 'What became of it',
+        outcomes: {
+            queued: 'The test SMS is on its way.',
+            limit: 'Not sent: this Hammer sent too many SMS in the last hour.',
+            not_listed: 'Not sent: this number is not on the list any more.',
+        } as Record<TestOutcome, string>,
     },
 };
 

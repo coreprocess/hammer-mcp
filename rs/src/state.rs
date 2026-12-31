@@ -5,14 +5,19 @@ use std::collections::{BTreeMap, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    alerts::Alerts,
     bans::{Ban, PastBan},
     net::Source,
     stops::{PastStop, Stopped},
 };
 
 /// Goes up with every change of the format. An older version of Hammer then refuses the file instead of writing it
-/// back without what it does not know. Since 2 a ban can name an IPv6 network.
-const VERSION: u32 = 2;
+/// back without what it does not know. Since 2 a ban can name an IPv6 network; since 3 the file holds whom Hammer
+/// tells by SMS and what it told them.
+const VERSION: u32 = 3;
+/// What a file is written as that holds nothing about SMS: a Hammer that tells nobody leaves the file as the version
+/// before it wrote it, and that one can still take over.
+const VERSION_WITHOUT_ALERTS: u32 = 2;
 /// A file of this version or a later one can still be read: nothing it holds has changed its meaning since.
 const OLDEST_VERSION: u32 = 1;
 /// So many ended bans and so many ended shutdowns stay in the file, the latest ones.
@@ -48,16 +53,20 @@ pub struct State {
     /// What runs again or is gone, the oldest first.
     #[serde(default)]
     pub past_stops: VecDeque<PastStop>,
+    /// Whom Hammer tells by SMS, the alerts, and what was told.
+    #[serde(default, skip_serializing_if = "Alerts::is_untouched")]
+    pub alerts: Alerts,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
-            version: VERSION,
+            version: VERSION_WITHOUT_ALERTS,
             bans: BTreeMap::new(),
             past_bans: VecDeque::new(),
             stopped: BTreeMap::new(),
             past_stops: VecDeque::new(),
+            alerts: Alerts::default(),
         }
     }
 }
@@ -68,10 +77,15 @@ impl State {
         OLDEST_VERSION <= self.version && self.version <= VERSION
     }
 
-    /// The state as this version of Hammer writes it. An older version cannot read it any more from then on.
+    /// The state as this version of Hammer writes it: as the oldest version that knows everything in it. An older
+    /// version of Hammer cannot read it any more from then on.
     #[must_use]
     pub fn upgraded(mut self) -> Self {
-        self.version = VERSION;
+        self.version = if self.alerts.is_untouched() {
+            VERSION_WITHOUT_ALERTS
+        } else {
+            VERSION
+        };
         self
     }
 }
@@ -203,7 +217,7 @@ mod tests {
 
     #[test]
     fn a_file_of_a_later_version_is_not_known() {
-        let later: State = serde_json::from_str(r#"{"version": 3}"#).expect("a state");
+        let later: State = serde_json::from_str(r#"{"version": 4}"#).expect("a state");
         assert!(!later.is_known());
         assert!(State::default().is_known());
         let unknown: State = serde_json::from_str(r#"{"version": 0}"#).expect("a state");
@@ -217,8 +231,25 @@ mod tests {
             "banned_at": "2026-01-01T00:00:00Z", "until": "2026-01-02T00:00:00Z"}}}"#;
         let before: State = serde_json::from_str(file).expect("a state");
         assert!(before.is_known());
-        let written = serde_json::to_value(before.upgraded()).expect("JSON");
-        assert_eq!(written["version"], 2);
+        let mut state = before.upgraded();
+        let written = serde_json::to_value(&state).expect("JSON");
         assert_eq!(written["bans"]["198.18.0.1"]["reason"], "scans");
+        // A Hammer that tells nobody writes the file as the version before it did: nothing about SMS is in it, and
+        // that version can take over again.
+        assert_eq!(written["version"], 2);
+        assert_eq!(written.get("alerts"), None);
+        // with the first thing about SMS it is a file only this version reads
+        let now = time::OffsetDateTime::UNIX_EPOCH;
+        let added =
+            state
+                .alerts
+                .add_recipient("Somebody", "+447700900001", &testing::person(), now);
+        assert!(added.is_ok());
+        let written = serde_json::to_value(state.upgraded()).expect("JSON");
+        assert_eq!(written["version"], 3);
+        assert_eq!(
+            written["alerts"]["recipients"]["1"]["number"],
+            "+447700900001"
+        );
     }
 }

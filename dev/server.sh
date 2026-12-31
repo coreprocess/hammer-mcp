@@ -4,6 +4,9 @@
 # console serves the web app when that was built (`pnpm build` in `ts/`); `pnpm dev` there brings one that follows
 # changes.
 #
+# "north" tells people by SMS and "south" does not, so the console shows both. No SMS is sent: every message is a
+# line in `.run/sms-north.jsonl`.
+#
 #   dev/server.sh            the Hammers "north" and "south" on ports 8081 and 8082, the console on 8080
 #   ONLY=north dev/server.sh the console with only one of its two Hammers running, to see what it shows of the other
 set -euo pipefail
@@ -19,12 +22,19 @@ hammer="$PWD/../rs/target/debug/hammer"
 pids=()
 trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
 
-# The Hammer of one tenant: its name and its port.
+# The Hammer of one tenant: its name, its port, and what it is called in an SMS if it tells people.
 start_hammer() {
-    local name="$1" port="$2"
+    local name="$1" port="$2" alert_name="${3:-}"
     local resources="$RUN_DIR/resources-$name.json"
     [[ -f "$resources" ]] || cp resources.json "$resources"
-    MODE=tenant SIGN_IN=open LISTEN="127.0.0.1:$port" \
+    local alerts=()
+    if [[ -n "$alert_name" ]]; then
+        # the limit of the hour is far away, so that the tests of the web app can run again and again
+        alerts=(ALERT_SMS=file "ALERT_SMS_FILE=$RUN_DIR/sms-$name.jsonl" "ALERT_NAME=$alert_name"
+            ALERT_MAX_PER_HOUR=200)
+    fi
+    env "${alerts[@]}" \
+        MODE=tenant SIGN_IN=open LISTEN="127.0.0.1:$port" \
         STORE="$RUN_DIR/state-$name.json" ARM_FILE="$resources" \
         LIST_ACCESS=open \
         OWN_SUBSCRIPTION=00000000-0000-0000-0000-000000000009 \
@@ -36,7 +46,7 @@ start_hammer() {
     pids+=("$!")
 }
 
-[[ "${ONLY:-north}" == north ]] && start_hammer north 8081
+[[ "${ONLY:-north}" == north ]] && start_hammer north 8081 North
 [[ "${ONLY:-south}" == south ]] && start_hammer south 8082
 
 export MODE=console SIGN_IN=open LISTEN="127.0.0.1:$CONSOLE_PORT"

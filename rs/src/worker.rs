@@ -3,8 +3,9 @@
 //! Nothing is carried out step by step. Each round compares what the file says with what Azure says and orders what
 //! is missing, so a restart or a second instance in between does no harm: an order given twice changes nothing.
 //!
-//! Two loops run side by side. One reads the file again and again, so that the list for the gateway and the bans
-//! never wait for Azure. The other one looks at Azure and gives the orders.
+//! Three loops run side by side. One reads the file again and again, so that the list for the gateway and the bans
+//! never wait for Azure. The second one looks at Azure and gives the orders. The third one sends the SMS (`outbox`),
+//! at a Hammer that tells people.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -17,8 +18,9 @@ use tokio::{task::JoinSet, time::Instant};
 
 use crate::{
     AppState,
+    alerting::{self, Troubles},
     arm::{Act, ArmError},
-    audit,
+    audit, outbox,
     state::State,
     stops::{Condition, Kind, Next, Orders, Outcome, Phase, Step, Unmet, subscription_of},
     store::{StoreError, sleep_unless},
@@ -129,7 +131,7 @@ impl Worker {
 
 /// Works for as long as the server runs.
 pub async fn run(app: Arc<AppState>) {
-    tokio::join!(keep_reading(&app), carry_out(&app));
+    tokio::join!(keep_reading(&app), carry_out(&app), outbox::run(&app));
 }
 
 /// Reads the file again and again and tidies the bans that have ended. It never waits for Azure.
@@ -218,16 +220,39 @@ async fn round(app: &Arc<AppState>, course: &mut Course) -> Result<(), RoundErro
     }
     let looks = look(app, &began, course).await?;
     course.looked_at = Some(Instant::now());
-    let steps = app
+    let alerting = app.config.alerting.as_ref();
+    // what the people on the list are told about a step is written down with it
+    let (steps, told) = app
         .keeper
         .change(|state| {
             let limits = &app.config.limits;
-            Ok::<_, StoreError>(state.follow(&began, &looks, limits, pace.patience, now))
+            let steps = state.follow(&began, &looks, limits, pace.patience, now);
+            let told = alerting::tell_steps(alerting, state, &steps, now);
+            Ok::<_, StoreError>((steps, told))
         })
         .await?;
+    told.iter().for_each(alerting::log);
     act(app, &steps, &looks, course).await?;
     let state = app.keeper.current().await?;
-    tell(app, &state, &looks, course, now);
+    let troubles = tell(app, &state, &looks, course, now);
+    let Some(alerting) = alerting else {
+        return Ok(());
+    };
+    let troubles = troubles.untold(alerting, &state, OffsetDateTime::now_utc());
+    if troubles.is_empty() {
+        return Ok(());
+    }
+    // The log is told by every instance and after every restart; the people on the list are told once, so that is
+    // in the file.
+    let told = app
+        .keeper
+        .change(|changed| {
+            let now = OffsetDateTime::now_utc();
+            let told = alerting::tell_troubles(Some(alerting), changed, &state, &troubles, now);
+            Ok::<_, StoreError>(told)
+        })
+        .await?;
+    told.iter().for_each(alerting::log);
     Ok(())
 }
 
@@ -424,14 +449,14 @@ async fn act(
     Ok(())
 }
 
-/// Tells once about what somebody else started again and about what does not get on.
+/// Tells the log once about what somebody else started again and about what does not get on. Returns all of it.
 fn tell(
     app: &AppState,
     state: &State,
     looks: &BTreeMap<String, Option<Condition>>,
     course: &mut Course,
     now: OffsetDateTime,
-) {
+) -> Troubles {
     let pace = app.config.pace;
     let mut runs_again = BTreeSet::new();
     let mut stuck = BTreeSet::new();
@@ -477,9 +502,14 @@ fn tell(
             app.worker.note(id, gave_up.into());
         }
     }
+    let troubles = Troubles {
+        stuck: stuck.iter().cloned().collect(),
+        runs_again: runs_again.iter().cloned().collect(),
+    };
     course.runs_again = runs_again;
     course.stuck = stuck;
     course
         .ordered
         .retain(|id, _| state.stopped.contains_key(id));
+    troubles
 }

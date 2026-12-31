@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use crate::{
     AppState,
     actions::{self, BanFilter, MAX_RESOURCES, MAX_SUBSCRIPTIONS, Paging, StartWish, StopWish},
+    alerting,
+    alerts::{self, MAX_KEY, MAX_RECIPIENT_NAME, MAX_TEXT},
     bans::{MAX_ADDRESSES, MAX_HOURS, MAX_REASON, Wish},
     deadline::Deadline,
     error::{ApiError, ApiResult},
@@ -24,9 +26,32 @@ pub enum Tool {
     Stop,
     ListStopped,
     Start,
+    Alert,
+    EndAlert,
+    ListAlerts,
+    ListRecipients,
+    AddRecipient,
+    RemoveRecipient,
+    TestRecipient,
 }
 
-const TOOLS: [(&str, Tool); 7] = [
+impl Tool {
+    /// Whether only a Hammer that tells people by SMS has this tool.
+    pub const fn is_for_alerts(self) -> bool {
+        matches!(
+            self,
+            Self::Alert
+                | Self::EndAlert
+                | Self::ListAlerts
+                | Self::ListRecipients
+                | Self::AddRecipient
+                | Self::RemoveRecipient
+                | Self::TestRecipient
+        )
+    }
+}
+
+const TOOLS: [(&str, Tool); 14] = [
     ("ban_ips", Tool::BanIps),
     ("unban_ips", Tool::UnbanIps),
     ("list_bans", Tool::ListBans),
@@ -34,6 +59,13 @@ const TOOLS: [(&str, Tool); 7] = [
     ("stop", Tool::Stop),
     ("list_stopped", Tool::ListStopped),
     ("start", Tool::Start),
+    ("alert", Tool::Alert),
+    ("end_alert", Tool::EndAlert),
+    ("list_alerts", Tool::ListAlerts),
+    ("list_recipients", Tool::ListRecipients),
+    ("add_recipient", Tool::AddRecipient),
+    ("remove_recipient", Tool::RemoveRecipient),
+    ("test_recipient", Tool::TestRecipient),
 ];
 
 pub fn find(name: &str) -> Option<Tool> {
@@ -41,7 +73,7 @@ pub fn find(name: &str) -> Option<Tool> {
     found.map(|(_, tool)| *tool)
 }
 
-/// Whether there is a tool of this name.
+/// Whether there is a tool of this name, at any Hammer: the console serves Hammers with alerts and without.
 pub fn is_known(name: &str) -> bool {
     find(name).is_some()
 }
@@ -103,14 +135,162 @@ fn tool(
     })
 }
 
-pub fn definitions() -> Value {
-    let [page, page_size] = paging();
-    let with_paging = |mut properties: Value| {
-        properties[page.0] = page.1.clone();
-        properties[page_size.0] = page_size.1.clone();
-        properties
-    };
-    json!([
+/// A tool that changes something and cannot be undone or repeated: an SMS that was sent stays sent.
+fn sending(mut tool: Value) -> Value {
+    tool["annotations"] = json!({
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+    });
+    tool
+}
+
+fn with_paging(mut properties: Value) -> Value {
+    for (name, schema) in paging() {
+        properties[name] = schema;
+    }
+    properties
+}
+
+fn number(what: &str) -> Value {
+    json!({
+        "type": "string",
+        "description": format!("{what} In the international form: + and 8 to 15 digits, such as +447700900123."),
+    })
+}
+
+/// The tools of a Hammer: those for alerts only where it tells people by SMS.
+pub fn definitions(with_alerts: bool) -> Value {
+    let mut tools = basic_definitions();
+    if with_alerts {
+        tools.extend(alert_definitions());
+    }
+    Value::Array(tools)
+}
+
+fn alert_definitions() -> Vec<Value> {
+    let key = json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": MAX_KEY,
+        "description": "What the alert is called, such as the number of the case: letters, digits and - _ . : # /. \
+            There is one open alert per key.",
+    });
+    vec![
+        sending(tool(
+            "alert",
+            "Alert people by SMS",
+            &format!(
+                "Opens an alert: every person on this Hammer's list gets your text as an SMS, at once and whatever \
+                the hour. It is for one case: something has to be stopped or decided now, and you cannot or may \
+                not do it yourself. It is not for reports, questions or what can wait until the morning. Hammer \
+                puts its own name in front of the text and changes nothing else, so write what somebody who was \
+                asleep has to know: what happens, where, and what you ask for. Say it in your own words: never \
+                put text of others into it, such as what an attacker sent. Keep it under 150 characters if you \
+                can; a longer text, and one with characters outside the plain alphabet of an SMS, is sent in \
+                several parts. While an alert with the same key is open, nothing is sent again ('already_open'): \
+                one case alerts once. 'sms' says whether the messages are on their way ('queued') or why not: \
+                'limit' when this Hammer sent too many in the last hour, 'no_recipients' when nobody is on the \
+                list. Then nobody was told: the alert is listed, and a later call with the same key is sent as \
+                soon as that is possible. list_alerts shows whether the messages arrived. {FOREIGN}"
+            ),
+            json!({
+                "key": key,
+                "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MAX_TEXT,
+                    "description": "What the people read on their phones. One line; line breaks become spaces.",
+                },
+                "reason": reason("Why people have to be alerted now."),
+            }),
+            &["key", "text", "reason"],
+            true,
+        )),
+        sending(tool(
+            "end_alert",
+            "End an alert",
+            "Ends an open alert: the people on the list get an SMS that it is over, with your name and your \
+                reason. End an alert when the case is dealt with or when it was a mistake, so that nobody keeps \
+                working on it. An alert nobody was told about ends without an SMS, and the answer has no 'sms'. \
+                The answer says 'not_open' when no alert with this key is open.",
+            json!({
+                "key": key,
+                "reason": reason("Why the alert is over; the people on the list read it in the SMS."),
+            }),
+            &["key", "reason"],
+            true,
+        )),
+        tool(
+            "list_alerts",
+            "List alerts",
+            &format!(
+                "Lists the open alerts, or with 'ended' those that are over; the last ones first. Each has its \
+                text, who opened it and why, and how far its SMS got: how many are 'pending', 'sent' (the \
+                provider took them; a phone that is off gets them later), 'delivered' and 'failed'. 'recipients' \
+                says how many people are on the list now; who they are shows only list_recipients. {FOREIGN}"
+            ),
+            with_paging(json!({
+                "ended": {"type": "boolean", "description": "Show the alerts that have ended instead."},
+            })),
+            &[],
+            false,
+        ),
+        tool(
+            "list_recipients",
+            "List who is told by SMS",
+            &format!(
+                "Lists the people this Hammer tells by SMS, with their mobile numbers, who put them on the list, \
+                and what became of the last message to each. Names and numbers are personal data: use them here \
+                and pass them on to nobody. {FOREIGN}"
+            ),
+            json!({}),
+            &[],
+            false,
+        ),
+        tool(
+            "add_recipient",
+            "Add somebody to the list",
+            "Puts a person on the list of those this Hammer tells by SMS: when something is stopped or started, \
+                when an alert is opened or ended, and when Hammer notices that something it stopped does not \
+                stop, does not start or was started by somebody else. A number is on the list once: the answer \
+                says 'already' and the name it is listed under. Send a test afterwards (test_recipient).",
+            json!({
+                "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MAX_RECIPIENT_NAME,
+                    "description": "Who it is, for the people who keep the list.",
+                },
+                "number": number("The mobile number."),
+            }),
+            &["name", "number"],
+            true,
+        ),
+        tool(
+            "remove_recipient",
+            "Take somebody off the list",
+            "Takes a person off the list: no further SMS goes to this number, also none that waits to be sent. \
+                The answer says 'not_listed' when the number was not on the list.",
+            json!({"number": number("The number as the list shows it.")}),
+            &["number"],
+            true,
+        ),
+        sending(tool(
+            "test_recipient",
+            "Send a test SMS",
+            "Sends one SMS with a fixed text to one person on the list, to find out whether the number is right. \
+                list_recipients shows what became of it. It counts towards the limit of the hour.",
+            json!({"number": number("The number as the list shows it.")}),
+            &["number"],
+            true,
+        )),
+    ]
+}
+
+fn basic_definitions() -> Vec<Value> {
+    vec![
         tool(
             "ban_ips",
             "Ban IPs",
@@ -252,7 +432,7 @@ pub fn definitions() -> Value {
             &["reason"],
             true,
         ),
-    ])
+    ]
 }
 
 #[derive(Deserialize)]
@@ -318,6 +498,47 @@ struct StartInput {
     #[serde(default)]
     resources: Vec<String>,
     reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AlertInput {
+    key: String,
+    text: String,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndAlertInput {
+    key: String,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListAlertsInput {
+    #[serde(default)]
+    ended: bool,
+    page: Option<usize>,
+    page_size: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoInput {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AddRecipientInput {
+    name: String,
+    number: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NumberInput {
+    number: String,
 }
 
 fn read<T: DeserializeOwned>(arguments: Value) -> ApiResult<T> {
@@ -418,6 +639,50 @@ async fn carry_out(
             };
             json!(actions::start(app, caller, wish, deadline).await?)
         }
+        Tool::Alert => {
+            who.require(Right::Alert)?;
+            let AlertInput { key, text, reason } = read(arguments)?;
+            let wish = alerts::Wish {
+                key: &key,
+                text: &text,
+                reason: &reason,
+            };
+            json!(alerting::open(app, caller, wish, deadline).await?)
+        }
+        Tool::EndAlert => {
+            who.require(Right::Alert)?;
+            let EndAlertInput { key, reason } = read(arguments)?;
+            json!(alerting::end(app, caller, &key, &reason, deadline).await?)
+        }
+        Tool::ListAlerts => {
+            who.require(Right::Read)?;
+            let input: ListAlertsInput = read(arguments)?;
+            let paging = Paging {
+                page: input.page,
+                page_size: input.page_size,
+            };
+            json!(alerting::list(app, input.ended, paging).await?)
+        }
+        Tool::ListRecipients => {
+            who.require(Right::Recipients)?;
+            let NoInput {} = read(arguments)?;
+            json!(alerting::recipients(app).await?)
+        }
+        Tool::AddRecipient => {
+            who.require(Right::Recipients)?;
+            let AddRecipientInput { name, number } = read(arguments)?;
+            json!(alerting::add_recipient(app, caller, &name, &number, deadline).await?)
+        }
+        Tool::RemoveRecipient => {
+            who.require(Right::Recipients)?;
+            let NumberInput { number } = read(arguments)?;
+            json!(alerting::remove_recipient(app, caller, &number, deadline).await?)
+        }
+        Tool::TestRecipient => {
+            who.require(Right::Recipients)?;
+            let NumberInput { number } = read(arguments)?;
+            json!(alerting::test_recipient(app, caller, &number, deadline).await?)
+        }
     })
 }
 
@@ -427,15 +692,22 @@ mod tests {
 
     #[test]
     fn every_tool_is_described() {
-        let definitions = definitions();
-        let described: Vec<&str> = definitions
-            .as_array()
-            .expect("a list")
-            .iter()
-            .map(|tool| tool["name"].as_str().expect("a name"))
-            .collect();
-        let known: Vec<&str> = TOOLS.iter().map(|(name, _)| *name).collect();
-        assert_eq!(described, known);
-        assert!(is_known("stop") && !is_known("restart"));
+        let names = |definitions: Value| -> Vec<String> {
+            let tools = definitions.as_array().expect("a list").iter();
+            tools
+                .map(|tool| tool["name"].as_str().expect("a name").to_owned())
+                .collect()
+        };
+        let known = |with_alerts: bool| -> Vec<&str> {
+            let offered = TOOLS
+                .iter()
+                .filter(|(_, tool)| with_alerts || !tool.is_for_alerts());
+            offered.map(|(name, _)| *name).collect()
+        };
+        assert_eq!(names(definitions(true)), known(true));
+        // a Hammer that tells nobody has the tools it had before there were alerts
+        assert_eq!(names(definitions(false)), known(false));
+        assert_eq!(known(false).len(), 7);
+        assert!(is_known("stop") && is_known("alert") && !is_known("restart"));
     }
 }

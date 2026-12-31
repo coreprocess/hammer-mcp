@@ -39,11 +39,21 @@ struct Claims {
     azp: Option<String>,
 }
 
-/// What a sign-in allows. Whoever has one of the two may read.
+/// What a sign-in allows. Whoever has one of them may read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rights {
     pub ban: bool,
     pub stop: bool,
+    /// Opening and ending alerts.
+    pub alert: bool,
+    /// Reading and changing the list of the people who are told by SMS.
+    pub recipients: bool,
+}
+
+impl Rights {
+    const fn has_any(self) -> bool {
+        self.ban || self.stop || self.alert || self.recipients
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +61,8 @@ pub enum Right {
     Read,
     Ban,
     Stop,
+    Alert,
+    Recipients,
 }
 
 /// A caller whose token was checked.
@@ -58,9 +70,11 @@ pub enum Right {
 pub struct Identified {
     pub caller: Caller,
     pub rights: Rights,
-    /// The roles that give the rights, for messages.
+    /// The roles that give the rights, for messages. A Hammer without alerts has no roles for them.
     role_ban: String,
     role_stop: String,
+    role_alert: String,
+    role_recipients: String,
 }
 
 impl Identified {
@@ -68,6 +82,8 @@ impl Identified {
         let missing = match right {
             Right::Ban if !self.rights.ban => &self.role_ban,
             Right::Stop if !self.rights.stop => &self.role_stop,
+            Right::Alert if !self.rights.alert => &self.role_alert,
+            Right::Recipients if !self.rights.recipients => &self.role_recipients,
             _ => return Ok(()),
         };
         Err(ApiError::forbidden(format!(
@@ -91,6 +107,7 @@ impl Authenticator {
         let SignIn::Entra(entra) = sign_in else {
             return Self::Open;
         };
+        let entra: &Entra = entra;
         let Entra {
             authority,
             tenant_id,
@@ -120,9 +137,13 @@ impl Authenticator {
                 rights: Rights {
                     ban: true,
                     stop: true,
+                    alert: true,
+                    recipients: true,
                 },
                 role_ban: String::new(),
                 role_stop: String::new(),
+                role_alert: String::new(),
+                role_recipients: String::new(),
             }),
         }
     }
@@ -209,11 +230,14 @@ impl Claims {
                 }
             },
         };
+        let has = |role: &Option<String>| role.as_deref().is_some_and(|role| self.has(role));
         let rights = Rights {
             ban: self.has(&entra.role_ban),
             stop: self.has(&entra.role_stop),
+            alert: has(&entra.role_alert),
+            recipients: has(&entra.role_recipients),
         };
-        if !rights.ban && !rights.stop {
+        if !rights.has_any() {
             return Err(ApiError::forbidden(
                 "Your sign-in has no role at this Hammer.",
             ));
@@ -235,6 +259,8 @@ impl Claims {
             rights,
             role_ban: entra.role_ban.clone(),
             role_stop: entra.role_stop.clone(),
+            role_alert: entra.role_alert.clone().unwrap_or_default(),
+            role_recipients: entra.role_recipients.clone().unwrap_or_default(),
         })
     }
 }
@@ -263,6 +289,8 @@ mod tests {
             scope: "access".into(),
             role_ban: "Hammer.Ban".into(),
             role_stop: "Hammer.Stop".into(),
+            role_alert: None,
+            role_recipients: None,
             application_names: BTreeMap::from([("bot".to_owned(), "Orchestrator".to_owned())]),
             allowed_clients: Vec::new(),
         }
@@ -292,6 +320,22 @@ mod tests {
         }
     }
 
+    /// A Hammer that tells people by SMS has two more roles.
+    fn entra_with_alerts() -> Entra {
+        Entra {
+            role_alert: Some("Hammer.Alert".into()),
+            role_recipients: Some("Hammer.Recipients".into()),
+            ..entra()
+        }
+    }
+
+    const NOTHING: Rights = Rights {
+        ban: false,
+        stop: false,
+        alert: false,
+        recipients: false,
+    };
+
     fn status(claims: Claims) -> u16 {
         let refused = claims.identify(&entra()).expect_err("it is refused");
         refused.status.as_u16()
@@ -302,6 +346,7 @@ mod tests {
         let all = Rights {
             ban: true,
             stop: true,
+            ..NOTHING
         };
         let ada = person().identify(&entra()).expect("a caller");
         assert_eq!((ada.caller.kind, ada.rights), (CallerKind::Person, all));
@@ -340,7 +385,7 @@ mod tests {
                 identified.rights,
                 Rights {
                     ban: true,
-                    stop: false
+                    ..NOTHING
                 }
             );
             assert!(identified.require(Right::Read).is_ok());
@@ -348,6 +393,48 @@ mod tests {
             let refused = identified.require(Right::Stop).expect_err("it is refused");
             assert_eq!(refused.status, StatusCode::FORBIDDEN);
             assert!(refused.message.contains("Hammer.Stop"));
+        }
+    }
+
+    #[test]
+    fn the_roles_for_alerts_count_only_where_there_are_alerts() {
+        for claims in [person(), application()] {
+            let with = |role: &str| Claims {
+                roles: vec![role.into()],
+                ..claims.clone()
+            };
+            // one of them is enough to come in and to read
+            let alerting = with("Hammer.Alert").identify(&entra_with_alerts());
+            let alerting = alerting.expect("a caller");
+            let only_alert = Rights {
+                alert: true,
+                ..NOTHING
+            };
+            assert_eq!(alerting.rights, only_alert);
+            assert!(
+                alerting.require(Right::Read).is_ok() && alerting.require(Right::Alert).is_ok()
+            );
+            for (right, role) in [
+                (Right::Recipients, "Hammer.Recipients"),
+                (Right::Ban, "Hammer.Ban"),
+                (Right::Stop, "Hammer.Stop"),
+            ] {
+                let refused = alerting.require(right).expect_err("it is refused");
+                assert!(refused.message.contains(role), "{role}");
+            }
+            let keeping = with("Hammer.Recipients").identify(&entra_with_alerts());
+            let keeping = keeping.expect("a caller");
+            let only_recipients = Rights {
+                recipients: true,
+                ..NOTHING
+            };
+            assert_eq!(keeping.rights, only_recipients);
+            assert!(keeping.require(Right::Alert).is_err());
+            // a Hammer without alerts knows neither role: nothing changes there
+            for role in ["Hammer.Alert", "Hammer.Recipients"] {
+                let refused = with(role).identify(&entra()).expect_err("it is refused");
+                assert_eq!(refused.status, StatusCode::FORBIDDEN, "{role}");
+            }
         }
     }
 

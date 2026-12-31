@@ -1,6 +1,6 @@
 //! The MCP server: the one way in for people and agents.
 
-mod protocol;
+pub mod protocol;
 pub mod tools;
 
 use std::sync::Arc;

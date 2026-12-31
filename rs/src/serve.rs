@@ -12,6 +12,7 @@ use crate::{
     console::ConsoleState,
     identity::Authenticator,
     listen,
+    sms::Sms,
     store::{Keeper, Store},
     tokens::Credential,
     worker::{self, Worker},
@@ -59,7 +60,11 @@ pub fn tenant_state(config: Tenant) -> Result<AppState, Failure> {
         },
         Place::File(path) => Store::File(path.clone()),
     };
+    let sms = config.alerting.as_ref();
+    let takes = config.pace.sending.takes;
+    let sms = sms.map(|alerting| Sms::new(&alerting.provider, http.clone(), takes));
     Ok(AppState {
+        sms,
         authenticator: Authenticator::new(&config.sign_in, http),
         keeper: Keeper::new(store),
         arm,
@@ -85,6 +90,13 @@ fn build(mode: Mode) -> Result<(Router, JoinSet<()>), Failure> {
             }
             if let Some(gap) = config.guard.gap() {
                 tracing::warn!("{gap}");
+            }
+            match &config.alerting {
+                Some(alerting) => tracing::info!(
+                    provider = alerting.provider.name(),
+                    "alerts are on: this Hammer tells the people on its list by SMS"
+                ),
+                None => tracing::info!("alerts are off: this Hammer sends no SMS"),
             }
             let state = Arc::new(tenant_state(*config)?);
             tasks.spawn(worker::run(Arc::clone(&state)));

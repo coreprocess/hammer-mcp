@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { ApiError, api, type Hammer } from './api.ts';
+import { ApiError, api, type Hammer, isFinalError, isToolMissing } from './api.ts';
 
 const hammer: Hammer = { name: 'one', label: 'One', scope: 'api://one/access' };
 
@@ -73,4 +73,61 @@ test('a refusal comes with the words of the Hammer', async () => {
 
     answerWith(502, { error: { message: 7 } });
     await expect(api.targets(hammer)).rejects.toMatchObject({ message: 'The server answered with 502.' });
+});
+
+test('what a Hammer says about its alerts and its list is read, also from one of a later version', async () => {
+    const who = { name: 'Ada', kind: 'person' };
+    const tally = { sms: 'queued', recipients: 2, pending: 0, sent: 1, delivered: 1, failed: 0 };
+    const alert = { key: 'CASE-1', text: 'Attack on the shop', reason: 'attack', by: who, opened_at: 'now' };
+    const paging = { total: 1, page: 1, pages: 1 };
+    answerWith(200, { entries: [{ ...alert, sms: tally }], ...paging, recipients: 2 });
+    const open = await api.alerts(hammer, false, {});
+    expect(open.recipients).toBe(2);
+    expect(open.entries[0]?.sms).toEqual(tally);
+    // the messages of an old alert are not kept, and why nothing was sent may be a word this page does not know
+    const end = { ended_at: 'then', ended_by: who, end_reason: 'over', end_sms: { ...tally, sms: 'muted' } };
+    answerWith(200, { entries: [{ ...alert, ...end }], ...paging, recipients: 0 });
+    const ended = await api.alerts(hammer, true, {});
+    expect(ended.entries[0]).toMatchObject({ ended_by: who, end_sms: { sms: 'muted' } });
+    expect(ended.entries[0]?.sms).toBeUndefined();
+
+    answerWith(200, { key: 'CASE-1', outcome: 'opened', sms: 'limit', recipients: 0 });
+    const opened = await api.alert(hammer, { key: 'CASE-1', text: 'Attack on the shop', reason: 'attack' });
+    expect(opened).toEqual({ key: 'CASE-1', outcome: 'opened', sms: 'limit', recipients: 0 });
+    // a call that changed nothing tells nobody
+    answerWith(200, { key: 'CASE-1', outcome: 'not_open' });
+    expect(await api.endAlert(hammer, 'CASE-1', 'over')).toEqual({ key: 'CASE-1', outcome: 'not_open' });
+
+    const last = { kind: 'drill', at: 'now', stage: 'failed', why: 'blocked', code: 30003 };
+    const recipient = { id: 1, name: 'Ada', number: '+447700900101', added_by: who, added_at: 'now' };
+    answerWith(200, { recipients: [recipient, { ...recipient, id: 2, last }], capacity: 20 });
+    const list = await api.recipients(hammer);
+    expect(list.capacity).toBe(20);
+    expect(list.recipients[0]?.last).toBeUndefined();
+    expect(list.recipients[1]?.last).toEqual(last);
+    answerWith(200, { outcome: 'already', id: 1, name: 'Ada' });
+    expect((await api.addRecipient(hammer, 'A. Lovelace', '+44 7700 900101')).name).toBe('Ada');
+});
+
+test('a stop and a start say whether people are told by SMS, where a Hammer does that', async () => {
+    const stopped = { accepted: [], already: [], unseen: [], refused: [], skipped: [] };
+    answerWith(200, stopped);
+    expect((await api.stop(hammer, { resources: ['/a'], reason: 'attack' })).sms).toBeUndefined();
+    answerWith(200, { ...stopped, sms: 'no_recipients' });
+    expect((await api.stop(hammer, { resources: ['/a'], reason: 'attack' })).sms).toBe('no_recipients');
+    answerWith(200, { accepted: ['/a'], already: [], cancelled: [], not_stopped: [], sms: 'queued' });
+    expect((await api.start(hammer, { all: true, reason: 'over' })).sms).toBe('queued');
+});
+
+test('a Hammer that does not have a tool is told apart from one that fails', async () => {
+    answerWith(501, { error: { message: 'This Hammer does not have this tool.' } });
+    const missing: unknown = await api.alerts(hammer, false, {}).catch((error: unknown) => error);
+    expect(isToolMissing(missing)).toBe(true);
+    // it will not have the tool a moment later
+    expect(isFinalError(missing)).toBe(true);
+
+    answerWith(502, { error: { message: 'This Hammer cannot be reached at the moment.' } });
+    const unreachable: unknown = await api.alerts(hammer, false, {}).catch((error: unknown) => error);
+    expect(isToolMissing(unreachable)).toBe(false);
+    expect(isFinalError(unreachable)).toBe(false);
 });

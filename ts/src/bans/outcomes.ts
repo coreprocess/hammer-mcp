@@ -1,19 +1,8 @@
 import type { Banned, Hammer } from '../api.ts';
+import type { Asked } from '../askEach.ts';
 
-/** What one Hammer made of a ban: its answer, or why there is none. */
-export type Outcome = { hammer: Hammer; answer?: Banned; error?: unknown };
-
-/** Asks every Hammer by itself: one that fails does not keep the others from banning. */
-export async function askEach(hammers: Hammer[], ask: (hammer: Hammer) => Promise<Banned>): Promise<Outcome[]> {
-    const asked = hammers.map(async (hammer): Promise<Outcome> => {
-        try {
-            return { hammer, answer: await ask(hammer) };
-        } catch (error) {
-            return { hammer, error };
-        }
-    });
-    return Promise.all(asked);
-}
+/** What one Hammer made of a ban. */
+export type Outcome = Asked<Banned>;
 
 /** How many addresses are banned now, counted once for each Hammer. */
 export function bannedIn(outcomes: Outcome[]): number {

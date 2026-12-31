@@ -11,7 +11,7 @@ const proxy = { '/api': server, '/config.json': server };
 export default defineConfig({
     plugins: [react()],
     // React and Fluent UI, which every page needs
-    build: { chunkSizeWarningLimit: 900 },
+    build: { chunkSizeWarningLimit: 950 },
     server: { host: '127.0.0.1', port: 5190, strictPort: true, proxy },
     test: { environment: 'node', include: ['src/**/*.test.ts'] },
 });
