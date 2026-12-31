@@ -814,8 +814,8 @@ And it holds for seven: `rs/src/seven.rs` is written from seven's documentation,
 HTTP status seven refuses; so Hammer goes by seven's return code wherever there is one. (A key that is none seven
 answers with `200` and the code `900` alone: that much was asked.) `rs/tests/seven.rs` asks the
 real seven. It sends three real SMS to a number of yours: one it asks about afterwards, and the same text twice,
-which shows that the account's lock against repetitions is off. And it checks that a number that is none and a wrong
-key are refused the way Hammer reads it. It is no part of `cargo test` or of the CI and runs only on request
+which shows that the account's lock against repetitions is off. And it checks that a wrong key is refused the way
+Hammer reads it, and that a message to a number that is none is refused or reported as not delivered. It is no part of `cargo test` or of the CI and runs only on request
 (`LIVE_SEVEN_ENDPOINT` names another address than the default):
 
 ```

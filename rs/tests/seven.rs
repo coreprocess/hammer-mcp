@@ -1,5 +1,6 @@
 //! Asks the real seven what no test of this repository can know: whether it takes what Hammer sends, and whether
-//! it answers what Hammer reads. It sends three real SMS to a number of yours, which cost what SMS cost.
+//! it answers what Hammer reads. It sends three real SMS to a number of yours and one to a number that is none,
+//! which cost what SMS cost.
 //!
 //! It runs only when it is asked for:
 //!
@@ -48,6 +49,20 @@ fn recipient() -> Number {
     variable("LIVE_SEVEN_TO").parse().expect("a number")
 }
 
+/// Asks what became of a message until seven says more than that it took it, as long as a phone may take.
+async fn fate_of(sender: &Seven, id: &str) -> Delivery {
+    let start = tokio::time::Instant::now();
+    let mut last = Delivery::Pending;
+    while last == Delivery::Pending && start.elapsed() < ARRIVES_IN {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let asked = sender.delivery(id).await;
+        last =
+            asked.unwrap_or_else(|error| panic!("seven does not say what became of it: {error}"));
+        println!("{id} after {} s: {last:?}", start.elapsed().as_secs());
+    }
+    last
+}
+
 #[tokio::test]
 #[ignore = "sends a real SMS through seven: set the LIVE_SEVEN_ variables, see the head of this file"]
 async fn seven_takes_what_hammer_sends() {
@@ -69,17 +84,7 @@ async fn seven_takes_what_hammer_sends() {
         "a name Hammer cannot ask about"
     );
 
-    // what became of it
-    let start = tokio::time::Instant::now();
-    let mut last = Delivery::Pending;
-    while last == Delivery::Pending && start.elapsed() < ARRIVES_IN {
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        let asked = sender.delivery(&id).await;
-        last =
-            asked.unwrap_or_else(|error| panic!("seven does not say what became of it: {error}"));
-        println!("after {} s: {last:?}", start.elapsed().as_secs());
-    }
-    match last {
+    match fate_of(&sender, &id).await {
         Delivery::Delivered => {}
         Delivery::Failed { .. } => panic!("seven could not deliver it"),
         // a carrier may never say more than that it took the message
@@ -117,16 +122,27 @@ async fn seven_takes_the_same_text_twice() {
 #[tokio::test]
 #[ignore = "asks the real seven: set the LIVE_SEVEN_ variables, see the head of this file"]
 async fn seven_refuses_as_hammer_reads_it() {
-    // a number that is none: refused for good, with a code
+    // A number that is none: refused for good with a code, or taken and reported as not delivered. seven takes
+    // such a message, as this test showed on 2026-12-31.
     let nobody: Number = "+4900000000".parse().expect("a number as Hammer takes it");
-    let refused = seven(account())
-        .send(&nobody, "Hammer: this reaches nobody")
-        .await;
-    println!("a number that is none: {refused:?}");
-    let Err(SmsError::Refused { code, .. }) = refused else {
-        panic!("Hammer would try this again, or take it for sent");
-    };
-    assert!(code.is_some(), "a refusal without a reason");
+    let sender = seven(account());
+    let taken = sender.send(&nobody, "Hammer: this reaches nobody").await;
+    println!("a number that is none: {taken:?}");
+    match taken {
+        Err(SmsError::Refused { code, .. }) => {
+            assert!(code.is_some(), "a refusal without a reason")
+        }
+        Err(unanswered) => panic!("Hammer would try this again: {unanswered}"),
+        Ok(id) => match fate_of(&sender, &id).await {
+            Delivery::Delivered => panic!("Hammer would take it for delivered"),
+            Delivery::Failed { .. } => {}
+            Delivery::Pending => println!(
+                "seven has not said within {} s that it did not arrive. Hammer asks for 30 minutes and shows the \
+                 message as sent until then.",
+                ARRIVES_IN.as_secs()
+            ),
+        },
+    }
 
     // a message that is none: nothing Hammer would take for a delivery or a failure
     let asked = seven(account()).delivery("1").await;
