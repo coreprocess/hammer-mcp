@@ -620,6 +620,9 @@ other one may not be set.
 
 An account at seven needs this before a Hammer sends through it:
 
+- **A key for the live environment with the permissions `sms` and `status`.** Hammer hands over messages and asks
+  what became of them, and nothing else. With a key for the sandbox seven sends nothing, and Hammer takes its
+  answer for a refusal. Without `status` the messages go out and stay `sent`.
 - **Its lock against repetitions is off.** By default seven refuses the same text to the same number within 180
   seconds (code `402`). Hammer sends the same text again when the same thing happens again, such as a second stop or
   a second test of a recipient. The lock is switched off in the account's settings for SMS; while it is on, such a
