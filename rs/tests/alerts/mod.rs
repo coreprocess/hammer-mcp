@@ -9,7 +9,7 @@ use tokio::task::JoinSet;
 use super::{
     A_WHILE, Console, Log, PACE, SHOP, Server, Shop, ban,
     cloud::{
-        Cloud, Sort,
+        Cloud, Sort, seven,
         texts::{ACCOUNT, API_KEY, API_SECRET, SENDER},
     },
     column, in_time, send, texts, until,
@@ -53,6 +53,17 @@ pub fn telling<'a>(cloud: &'a Cloud, more: &[(&'a str, &'a str)]) -> Vec<(&'a st
         ("TWILIO_API_SECRET", API_SECRET),
     ]);
     variables
+}
+
+/// The variables of a Hammer that tells people through the stand-in for seven.
+fn through_seven<'a>(cloud: &'a Cloud, key: &'a str) -> [(&'a str, &'a str); 5] {
+    [
+        ("ALERT_SMS", "seven"),
+        ("ALERT_NAME", "North"),
+        ("ALERT_SENDER", SENDER),
+        ("SEVEN_ENDPOINT", cloud.address.as_str()),
+        ("SEVEN_API_KEY", key),
+    ]
 }
 
 /// A Hammer that tells people, and the token of a person who may do everything at it.
@@ -138,6 +149,7 @@ fn assert_discreet(log: &Log, cloud: &Cloud) {
         "Night Shift",
         "Day Shift",
         API_SECRET,
+        seven::API_KEY,
         FLOODED,
     ];
     for hidden in hidden.into_iter().chain(sent.lines()) {
@@ -643,6 +655,125 @@ async fn a_provider_that_does_not_answer_is_asked_again() {
     tokio::time::sleep(A_WHILE).await;
     let third = "North: The third case";
     assert_eq!(cloud.texts().to(NIGHT)[1..], [third, third]);
+    assert_discreet(&log, &cloud);
+}
+
+#[tokio::test]
+async fn a_hammer_sends_through_seven_as_well() {
+    let (log, _collecting) = Log::collect();
+    let cloud = Cloud::start().await;
+    let server = Server::beside(&cloud, &through_seven(&cloud, seven::API_KEY));
+    let keeper = cloud.person(with_roles(&ALL_ROLES));
+    enlist(&server, &keeper, &[NIGHT, DAY]).await;
+    let failures = || log.lines("alarm", "sms_failed");
+    let last_of_day = async || {
+        let listed = call(&server, &keeper, "list_recipients", json!({})).await;
+        listed["recipients"][0]["last"].clone()
+    };
+
+    // everybody on the list gets the text, from the sender, and seven is asked whether it arrived
+    let called = call(&server, &keeper, "alert", alert("case-1", FLOODED)).await;
+    assert_eq!(called["sms"], "queued", "{called}");
+    until_taken(&cloud, 2).await;
+    until_all_arrived(&cloud).await;
+    let told = format!("North: {FLOODED}");
+    for number in [NIGHT, DAY] {
+        assert_eq!(cloud.texts().to(number), [told.as_str()]);
+    }
+    assert!(cloud.texts().taken.iter().all(|text| text.from == SENDER));
+    assert!(cloud.texts().asked >= 2);
+    assert_eq!(last_of_day().await["stage"], "delivered");
+
+    // "an error has occurred during sending": nobody knows whether it is on its way, so it is sent once more
+    cloud.texts().refusals.push_back((200, 600));
+    call(
+        &server,
+        &keeper,
+        "alert",
+        alert("case-2", "The second case"),
+    )
+    .await;
+    until_taken(&cloud, 4).await;
+    tokio::time::sleep(A_WHILE).await;
+    assert_eq!(taken_of(&cloud), (4, 5));
+    assert!(failures().is_empty());
+
+    // seven refuses a number: that is final, and its code says why
+    cloud.texts().unreachable.insert(DAY.into(), (200, 202));
+    call(&server, &keeper, "alert", alert("case-3", "The third case")).await;
+    until("it is told", async || failures().len() == 1).await;
+    assert_eq!(
+        (&failures()[0]["why"], &failures()[0]["code"]),
+        (&json!("refused"), &json!(202))
+    );
+    until_taken(&cloud, 5).await;
+    tokio::time::sleep(A_WHILE).await;
+    assert_eq!(taken_of(&cloud), (5, 7));
+
+    // seven takes a message and cannot deliver it: it gives that no number
+    cloud.texts().unreachable.clear();
+    let not_delivered = ("NOTDELIVERED", None);
+    cloud.texts().fates.insert(DAY.into(), not_delivered);
+    call(
+        &server,
+        &keeper,
+        "alert",
+        alert("case-4", "The fourth case"),
+    )
+    .await;
+    until("it is told", async || failures().len() == 2).await;
+    assert_eq!(failures()[1]["why"], "undelivered");
+    assert_eq!(failures()[1].get("code"), None);
+    assert_eq!(last_of_day().await["why"], "undelivered");
+
+    // a carrier that never says more than that it took the message: that is no failure
+    cloud
+        .texts()
+        .fates
+        .insert(DAY.into(), ("TRANSMITTED", None));
+    call(&server, &keeper, "alert", alert("case-5", "The fifth case")).await;
+    until_taken(&cloud, 9).await;
+    until("seven was asked", async || {
+        let listed = call(&server, &keeper, "list_alerts", json!({})).await;
+        let tally = &listed["entries"][0]["sms"];
+        (&tally["delivered"], &tally["sent"]) == (&json!(1), &json!(1))
+    })
+    .await;
+    tokio::time::sleep(A_WHILE).await;
+    assert_eq!(last_of_day().await["stage"], "sent");
+
+    // seven takes a message and its answer comes too late: rather twice than never
+    cloud.texts().hangs = 1;
+    call(&server, &keeper, "alert", alert("case-6", "The sixth case")).await;
+    until_taken(&cloud, 12).await;
+    tokio::time::sleep(A_WHILE).await;
+    assert_eq!(cloud.texts().taken.len(), 12);
+    assert_eq!(failures().len(), 2);
+    assert_discreet(&log, &cloud);
+}
+
+#[tokio::test]
+async fn a_key_seven_does_not_know_is_told() {
+    let (log, _collecting) = Log::collect();
+    let cloud = Cloud::start().await;
+    let server = Server::beside(&cloud, &through_seven(&cloud, "another-key"));
+    let keeper = cloud.person(with_roles(&ALL_ROLES));
+    enlist(&server, &keeper, &[NIGHT]).await;
+
+    call(&server, &keeper, "alert", alert("case-1", FLOODED)).await;
+    until("it is told", async || {
+        log.lines("alarm", "sms_failed").len() == 1
+    })
+    .await;
+    let alarm = &log.lines("alarm", "sms_failed")[0];
+    assert_eq!(
+        (&alarm["why"], &alarm["code"]),
+        (&json!("refused"), &json!(900))
+    );
+    // nothing was taken, nothing is tried again, and the key is in no line
+    tokio::time::sleep(A_WHILE).await;
+    assert_eq!(taken_of(&cloud), (0, 0));
+    assert!(!log.text().contains("another-key"));
     assert_discreet(&log, &cloud);
 }
 

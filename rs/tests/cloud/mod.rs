@@ -1,9 +1,10 @@
 //! A stand-in for what Hammer talks to in Azure: the tokens, one blob and everything that can be stopped. `texts`
-//! stands in for the provider of the SMS.
+//! and `seven` stand in for the providers of the SMS.
 //!
 //! It is as strict as the documentation says: the storage refuses a stale ETag, and Azure accepts an order long
 //! before it is carried out.
 
+pub mod seven;
 pub mod texts;
 
 use std::{
@@ -236,6 +237,7 @@ impl Cloud {
             .route("/subscriptions/{*id}", get(read_thing).post(order))
             .route("/state/hammer.json", get(read_blob).put(write_blob))
             .merge(texts::routes())
+            .merge(seven::routes())
             .with_state(Arc::clone(&cloud));
         tokio::spawn(axum::serve(listener, app).into_future());
         cloud

@@ -294,8 +294,8 @@ whose executions still run, or `unknown`: what the worker of the answering insta
 
 ## Alerts by SMS
 
-A Hammer can tell people by SMS, through [Twilio](https://www.twilio.com). `ALERT_SMS` switches that on (see
-[Configuration](#alerts)). Without it nothing of this section exists: the Hammer has no tools for alerts, `stop` and
+A Hammer can tell people by SMS, through [Twilio](https://www.twilio.com) or [seven](https://www.seven.io).
+`ALERT_SMS` switches that on and says through which of the two (see [Configuration](#alerts)). Without it nothing of this section exists: the Hammer has no tools for alerts, `stop` and
 `start` send nothing and answer as before, and the file of the state stays as it was.
 
 **Whom.** Each Hammer has one list of recipients, at most 20: a name and a mobile number in the international form
@@ -392,10 +392,10 @@ and the worker sends it in a loop of its own:
   which is about eight minutes. Then it has failed (`no_answer`).
 - A message that could not be sent within an hour of its occasion is not sent any more (`late`): what it says is
   old. That is so after an hour without a running Hammer, without storage, or with the alerts switched off.
-- A message the provider refuses has failed at once (`refused`, with the code of the provider, such as `21614` for a
-  number that is no mobile number).
+- A message the provider refuses has failed at once (`refused`, with the code of the provider, such as `21614` of
+  Twilio for a number that is no mobile number, or `202` of seven for a recipient it does not take).
 - For 30 minutes after the provider took a message, Hammer asks whether it arrived: `delivered`, or `failed` with
-  `undelivered` and the code. A carrier that never says more than that it took the message leaves it `sent`. A message
+  `undelivered` and the code, where the provider gives one. A carrier that never says more than that it took the message leaves it `sent`. A message
   that was not delivered is not sent again.
 - Whoever is taken off the list gets nothing any more, also not what waited to be sent.
 
@@ -504,8 +504,8 @@ that call with their own token are not asked for it; their role is what the oper
 
 A Hammer reaches Azure only with the managed identity it runs as: a user-assigned identity in a Container App
 (`IDENTITY_ENDPOINT`, `IDENTITY_HEADER`), or workload identity in AKS (`AZURE_FEDERATED_TOKEN_FILE`). For Azure it
-needs no secret. The one secret a Hammer can have is that of the provider of its SMS (`TWILIO_API_SECRET`, see
-[Configuration](#alerts)).
+needs no secret. The one secret a Hammer can have is that of the provider of its SMS (`TWILIO_API_SECRET` or
+`SEVEN_API_KEY`, see [Configuration](#alerts)).
 
 The identity needs these operations, in every subscription Hammer shall be able to stop something in:
 
@@ -600,20 +600,38 @@ nobody. At its start a Hammer says in one line of its log whether its alerts are
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `ALERT_SMS` | | `twilio` switches the alerts on. Absent: no alerts. `file` is for development, see `ALERT_SMS_FILE`. |
+| `ALERT_SMS` | | `twilio` or `seven` switches the alerts on and says who sends the SMS. Absent: no alerts. `file` is for development, see `ALERT_SMS_FILE`. |
 | `ALERT_NAME` | required | What the Hammer is called in every SMS, so that people know which tenant it is about: at most 30 characters. |
 | `ALERT_LANGUAGE` | `en` | `en` or `de`: the language of what Hammer writes into an SMS itself. |
 | `ALERT_MAX_PER_HOUR` | `20` | For how many occasions SMS are sent in an hour (1 to 200). |
-| `ALERT_SENDER` | required | Who the SMS come from: a number of the account in the international form, or a name of at most 11 letters, digits and spaces with a letter among them. Not every country takes a name, and nobody can answer to one. |
-| `TWILIO_ACCOUNT_SID` | required | The SID of the account (`AC…`). |
-| `TWILIO_API_KEY` | required | The SID of an API key (`SK…`) of the region of `TWILIO_ENDPOINT`. |
-| `TWILIO_API_SECRET` | required | The secret of that key. It is the only secret of a Hammer: give it from a secret store, never as plain configuration. Hammer never logs it and never prints its configuration. |
+| `ALERT_SENDER` | required | Who the SMS come from: a number of the account in the international form, or a name of at most 11 letters and digits with a letter among them; through Twilio the name may have spaces. Not every country takes a name, and nobody can answer to one. |
+| `TWILIO_ACCOUNT_SID` | required with `twilio` | The SID of the account (`AC…`). |
+| `TWILIO_API_KEY` | required with `twilio` | The SID of an API key (`SK…`) of the region of `TWILIO_ENDPOINT`. |
+| `TWILIO_API_SECRET` | required with `twilio` | The secret of that key. It is the only secret of such a Hammer: give it from a secret store, never as plain configuration. Hammer never logs it and never prints its configuration. |
 | `TWILIO_ENDPOINT` | `https://api.twilio.com` | The API of another region, such as `https://api.dublin.ie1.twilio.com` for Ireland. Every request of Hammer to Twilio goes to this one host. A region has its own API keys. |
+| `SEVEN_API_KEY` | required with `seven` | The API key of the account at seven. It is the only secret of such a Hammer: give it from a secret store, never as plain configuration. Hammer never logs it and never prints its configuration. |
+| `SEVEN_ENDPOINT` | `https://gateway.seven.io` | Where the API of seven is. Every request of Hammer to seven goes to this one host. |
 | `ROLE_ALERT` | `Hammer.Alert` | The app role that allows opening and ending alerts. |
 | `ROLE_RECIPIENTS` | `Hammer.Recipients` | The app role that allows reading and changing the list of recipients. |
 | `ALERT_SMS_FILE` | | For development: with `ALERT_SMS=file` every message is written to this file as a JSON line instead of being sent. Only with `SIGN_IN=open`, and required there. |
 
-The four roles of a Hammer have four different names.
+The four roles of a Hammer have four different names. A Hammer sends through one provider: the variables of the
+other one may not be set.
+
+An account at seven needs this before a Hammer sends through it:
+
+- **Its lock against repetitions is off.** By default seven refuses the same text to the same number within 180
+  seconds (code `402`). Hammer sends the same text again when the same thing happens again, such as a second stop or
+  a second test of a recipient. The lock is switched off in the account's settings for SMS; while it is on, such a
+  message fails as `refused`.
+- **It allows as many parts as a text needs.** A text of Hammer has up to five parts (see
+  [Alerts by SMS](#alerts-by-sms)); seven refuses a text of more parts than the account allows (code `305`).
+- **It has credit.** Without it seven refuses every message (code `500`), which the alarm `sms_failed` tells.
+- **Its sender is one seven takes.** A number as the sender has to be verified in the account first; a name needs
+  that in some countries.
+
+Hammer asks seven what became of a message with the request seven calls deprecated (`/api/status`), because seven
+lists the answers of no other one. Should seven stop answering it, a message stays `sent` and nothing else changes.
 
 ### The console
 
@@ -716,15 +734,15 @@ them are not: the people are told once.
 - **The alerts** change nothing for a Hammer that does not have them: it keeps writing the file as version 2, and
   an older Hammer can take over again. With the first recipient or the first notice the file becomes version 3, and
   a Hammer that knows no alerts refuses it from then on: there is no way back to one, short of an older version of
-  the blob. Before a deployment relies on its alerts: run the check against the real Twilio once (see
+  the blob. Before a deployment relies on its alerts: run the check against its real provider once (see
   [Development](#development)), put the people on the list, and send each of them a test.
-- **The secret** of the provider (`TWILIO_API_SECRET`) comes from a secret store, such as a Key Vault a container
+- **The secret** of the provider (`TWILIO_API_SECRET` or `SEVEN_API_KEY`) comes from a secret store, such as a Key Vault a container
   app refers to. To change it, make a new API key at the provider, give it to the Hammer, start it again, and delete
   the old key.
 - **The network** should let only the gateway reach `/list` (with `LIST_ACCESS=open` it must), and only the console
   and the agents reach `/mcp`. Hammer itself needs to reach Microsoft Entra ID (the keys that sign tokens), Azure
-  Resource Manager and the storage; with alerts also the one host of `TWILIO_ENDPOINT` on port 443
-  (`api.twilio.com` unless another region is set). Hammer follows no redirect. A host the network does not let
+  Resource Manager and the storage; with alerts also the one host of its provider on port 443
+  (`TWILIO_ENDPOINT`: `api.twilio.com` unless another region is set; `SEVEN_ENDPOINT`: `gateway.seven.io`). Hammer follows no redirect. A host the network does not let
   through does not refuse, it does not answer: the messages are tried again and fail as `no_answer`.
 - **What the alerts cost** is what the provider bills: every part of every message to every recipient.
   `ALERT_MAX_PER_HOUR` bounds it.
@@ -759,8 +777,8 @@ One of the pretended resources sits in a resource group Hammer cannot name, to s
 | `ts/` | `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, and `pnpm e2e` against `dev/server.sh` |
 
 The tests of the server bring their own Azure, their own Entra ID and their own provider of SMS (`rs/tests/cloud`):
-they sign tokens, pretend resources, a blob and a Twilio that takes, refuses, hangs and reports deliveries, and run
-two instances against one file.
+they sign tokens, pretend resources, a blob, and a Twilio and a seven that take, refuse, hang and report deliveries,
+and run two instances against one file.
 
 What they cannot know is whether the real Azure understands what Hammer sends: the query for Azure Resource Graph, the
 versions of the API and the fields a state is read from. `rs/tests/azure.rs` asks Azure itself. It only reads: it runs
@@ -789,10 +807,23 @@ LIVE_TWILIO_ACCOUNT_SID=AC… LIVE_TWILIO_API_KEY=SK… LIVE_TWILIO_API_SECRET=�
     cargo test --test twilio -- --ignored --nocapture
 ```
 
-Run it before a release whenever `rs/src/twilio.rs` changed what goes to Twilio or what is read from its answers,
-and before a deployment in a region or with a sender that was not checked yet. **It has not run so far.** Until it
-has, sending through Twilio is built and not proven: switch the alerts on nowhere before, and take this paragraph out
-when it ran.
+And it holds for seven: `rs/src/seven.rs` is written from seven's documentation, which does not say with which
+HTTP status seven refuses; so Hammer goes by seven's return code wherever there is one. (A key that is none seven
+answers with `200` and the code `900` alone: that much was asked.) `rs/tests/seven.rs` asks the
+real seven. It sends three real SMS to a number of yours: one it asks about afterwards, and the same text twice,
+which shows that the account's lock against repetitions is off. And it checks that a number that is none and a wrong
+key are refused the way Hammer reads it. It is no part of `cargo test` or of the CI and runs only on request
+(`LIVE_SEVEN_ENDPOINT` names another address than the default):
+
+```
+LIVE_SEVEN_API_KEY=… LIVE_SEVEN_SENDER=Hammer LIVE_SEVEN_TO=+… \
+    cargo test --test seven -- --ignored --nocapture
+```
+
+Run the one of a provider before a release whenever `rs/src/twilio.rs` or `rs/src/seven.rs` changed what goes to it
+or what is read from its answers, and before a deployment with an account, a region or a sender that was not checked
+yet. **Neither has run so far.** Until the one of a provider has, sending through it is built and not proven: switch
+the alerts on nowhere before, and take that out of this paragraph when it ran.
 
 The workflow of this repository is in [`PROJECT.md`](PROJECT.md), the rules for code in [`AGENTS.md`](AGENTS.md).
 

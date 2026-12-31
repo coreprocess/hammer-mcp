@@ -28,7 +28,8 @@ directly, Claude Code reads it through the `CLAUDE.md` symlink. Reusable workflo
 - What `arm.rs` sends to Azure or reads from it (the query, a version of the API, a field) is never guessed and never
   taken from a description alone: the tests pretend Azure and accept anything. A change to it needs a run of
   `tests/azure.rs` against the real Azure before the release (`README.md` → Development); say in the pull request
-  whether it ran. The same holds for `twilio.rs`, Twilio and `tests/twilio.rs`.
+  whether it ran. The same holds for `twilio.rs`, Twilio and `tests/twilio.rs`, and for `seven.rs`, seven and
+  `tests/seven.rs`.
 
 ### TypeScript (`ts/`)
 
@@ -84,8 +85,8 @@ People, agents and the console in front of the Hammers: none of them is trusted 
   alerts do not exist (`Tool::is_for_alerts`), while `tools::is_known` knows them all for the console.
 - **Nothing about the people on the list leaves the list.** A mobile number is answered by `list_recipients` alone
   and goes to the provider; a log line names a recipient by its ID. `Number` and `Secret` do not print themselves.
-  The text of an SMS is never logged, and what the provider says in words is never read (`twilio.rs`): it may repeat
-  the number. A change here comes with a look at `assert_discreet` in `tests/alerts`.
+  The text of an SMS is never logged, and what the provider says in words is never read (`twilio.rs`, `seven.rs`):
+  it may repeat the number. A change here comes with a look at `assert_discreet` in `tests/alerts`.
 - **The text of an alert reaches people's phones.** It is the caller's and Hammer does not judge it; it is cleaned
   and bounded like every text of a caller (`alerts::text`), and what Hammer composes itself is cut (`wording.rs`).
   How many SMS go out is bounded in one place (`Alerts::notify`, `Rules::max_per_hour`).

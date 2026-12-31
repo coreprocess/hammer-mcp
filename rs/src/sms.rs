@@ -1,6 +1,6 @@
 //! Sends an SMS and asks whether it arrived: through a provider, or into a file for development.
 //!
-//! This is the one place the rest of Hammer sends through. It knows no provider: `twilio` is the only one so far.
+//! This is the one place the rest of Hammer sends through. It knows no provider: `twilio` and `seven` do.
 //!
 //! A number and a text go to the provider and nowhere else. Nothing here logs them, and no error carries what the
 //! provider answered in words: providers like to repeat the number there.
@@ -11,7 +11,7 @@ use serde_json::json;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{fs::OpenOptions, io::AsyncWriteExt, sync::Mutex};
 
-use crate::{alerts::Number, config::Provider, twilio::Twilio};
+use crate::{alerts::Number, config::Provider, seven::Seven, twilio::Twilio};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SmsError {
@@ -37,6 +37,7 @@ pub enum Delivery {
 
 pub enum Sms {
     Twilio(Twilio),
+    Seven(Seven),
     /// For development. One message at a time is added to the file.
     File {
         path: PathBuf,
@@ -49,6 +50,7 @@ impl Sms {
     pub fn new(provider: &Provider, http: reqwest::Client, takes: Duration) -> Self {
         match provider {
             Provider::Twilio(account) => Self::Twilio(Twilio::new(account.clone(), http, takes)),
+            Provider::Seven(account) => Self::Seven(Seven::new(account.clone(), http, takes)),
             Provider::File(path) => Self::File {
                 path: path.clone(),
                 turn: Mutex::new(0),
@@ -60,6 +62,7 @@ impl Sms {
     pub async fn send(&self, to: &Number, text: &str) -> Result<String, SmsError> {
         match self {
             Self::Twilio(twilio) => twilio.send(to, text).await,
+            Self::Seven(seven) => seven.send(to, text).await,
             Self::File { path, turn } => {
                 let mut sent = turn.lock().await;
                 let at = OffsetDateTime::now_utc()
@@ -75,6 +78,8 @@ impl Sms {
                 let mut file = opened.map_err(unwritten)?;
                 let written = file.write_all(format!("{line}\n").as_bytes()).await;
                 written.map_err(unwritten)?;
+                // only then the line is in the file, and only then a failure to write it is known
+                file.flush().await.map_err(unwritten)?;
                 *sent += 1;
                 Ok(format!("file-{sent}"))
             }
@@ -85,6 +90,7 @@ impl Sms {
     pub async fn delivery(&self, id: &str) -> Result<Delivery, SmsError> {
         match self {
             Self::Twilio(twilio) => twilio.delivery(id).await,
+            Self::Seven(seven) => seven.delivery(id).await,
             // what is in the file has arrived where it was to go
             Self::File { .. } => Ok(Delivery::Delivered),
         }

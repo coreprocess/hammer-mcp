@@ -25,6 +25,7 @@ pub mod mcp;
 pub mod net;
 pub mod outbox;
 pub mod serve;
+pub mod seven;
 pub mod sms;
 pub mod state;
 pub mod stops;

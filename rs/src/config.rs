@@ -10,6 +10,7 @@ use crate::{
     arm::{self, is_subscription_id},
     bans::Guard,
     net::Net,
+    seven,
     stops::{Limits, Patience},
     tokens::Identity,
     twilio,
@@ -43,7 +44,7 @@ const DEFAULT_NOTICES_PER_HOUR: usize = 20;
 const MAX_ALERT_NAME: usize = 30;
 /// What switches the alerts on, and everything that means something only with them.
 const ALERT_SWITCH: &str = "ALERT_SMS";
-const ALERT_VARIABLES: [&str; 11] = [
+const ALERT_VARIABLES: [&str; 7] = [
     "ALERT_NAME",
     "ALERT_LANGUAGE",
     "ALERT_MAX_PER_HOUR",
@@ -51,11 +52,24 @@ const ALERT_VARIABLES: [&str; 11] = [
     "ALERT_SMS_FILE",
     "ROLE_ALERT",
     "ROLE_RECIPIENTS",
+];
+/// What only a Hammer that sends through Twilio has.
+const TWILIO_VARIABLES: [&str; 4] = [
     "TWILIO_ACCOUNT_SID",
     "TWILIO_API_KEY",
     "TWILIO_API_SECRET",
     "TWILIO_ENDPOINT",
 ];
+/// What only a Hammer that sends through seven has.
+const SEVEN_VARIABLES: [&str; 2] = ["SEVEN_API_KEY", "SEVEN_ENDPOINT"];
+const FOR_TWILIO: &str = "is for a Hammer that sends through Twilio (ALERT_SMS=twilio)";
+const FOR_SEVEN: &str = "is for a Hammer that sends through seven (ALERT_SMS=seven)";
+
+/// Every variable that means something only with alerts.
+fn alert_variables() -> impl Iterator<Item = &'static str> {
+    let of_providers = TWILIO_VARIABLES.into_iter().chain(SEVEN_VARIABLES);
+    ALERT_VARIABLES.into_iter().chain(of_providers)
+}
 const DEFAULT_MAX_BANS: usize = 9_500;
 /// More would not fit into what a gateway reads on every request.
 const MOST_BANS: usize = 100_000;
@@ -153,6 +167,7 @@ impl std::fmt::Debug for Secret {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Provider {
     Twilio(twilio::Account),
+    Seven(seven::Account),
     /// For development: every message is written to this file instead.
     File(PathBuf),
 }
@@ -162,6 +177,7 @@ impl Provider {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Twilio(_) => "twilio",
+            Self::Seven(_) => "seven",
             Self::File(_) => "file",
         }
     }
@@ -499,7 +515,7 @@ fn alerting<F: Fn(&str) -> Option<String>>(
     is_open: bool,
 ) -> Result<Option<Alerting>> {
     let Some(switch) = vars.get(ALERT_SWITCH) else {
-        let stray = ALERT_VARIABLES.iter().find(|name| vars.get(name).is_some());
+        let stray = alert_variables().find(|name| vars.get(name).is_some());
         return match stray {
             None => Ok(None),
             Some(name) => Err(error(format!(
@@ -515,6 +531,7 @@ fn alerting<F: Fn(&str) -> Option<String>>(
     let provider = match (switch.as_str(), is_open) {
         ("twilio", false) => {
             absent(&["ALERT_SMS_FILE"], "is for development (ALERT_SMS=file)")?;
+            absent(&SEVEN_VARIABLES, FOR_SEVEN)?;
             let endpoint = vars.address("TWILIO_ENDPOINT", twilio::ENDPOINT)?;
             let account = twilio::Account {
                 endpoint,
@@ -526,19 +543,26 @@ fn alerting<F: Fn(&str) -> Option<String>>(
             account.check().map_err(error)?;
             Provider::Twilio(account)
         }
+        ("seven", false) => {
+            absent(&["ALERT_SMS_FILE"], "is for development (ALERT_SMS=file)")?;
+            absent(&TWILIO_VARIABLES, FOR_TWILIO)?;
+            let account = seven::Account {
+                endpoint: vars.address("SEVEN_ENDPOINT", seven::ENDPOINT)?,
+                api_key: Secret::new(vars.required("SEVEN_API_KEY")?),
+                sender: vars.required("ALERT_SENDER")?,
+            };
+            account.check().map_err(error)?;
+            Provider::Seven(account)
+        }
         ("file", true) => {
-            let twilio = &ALERT_VARIABLES[7..];
-            absent(
-                twilio,
-                "is for a Hammer that sends through Twilio (ALERT_SMS=twilio)",
-            )?;
-            absent(
-                &["ALERT_SENDER"],
-                "is for a Hammer that sends through Twilio (ALERT_SMS=twilio)",
-            )?;
+            absent(&TWILIO_VARIABLES, FOR_TWILIO)?;
+            absent(&SEVEN_VARIABLES, FOR_SEVEN)?;
+            let for_a_provider =
+                "is for a Hammer that sends through a provider (ALERT_SMS=twilio or seven)";
+            absent(&["ALERT_SENDER"], for_a_provider)?;
             Provider::File(PathBuf::from(vars.required("ALERT_SMS_FILE")?))
         }
-        ("twilio", true) => {
+        ("twilio" | "seven", true) => {
             return Err(error(
                 "SIGN_IN=open is for development: it sends no SMS, ALERT_SMS is 'file' there",
             ));
@@ -548,7 +572,11 @@ fn alerting<F: Fn(&str) -> Option<String>>(
                 "ALERT_SMS=file is for development and needs SIGN_IN=open",
             ));
         }
-        _ => return Err(error("ALERT_SMS is 'twilio', or 'file' for development")),
+        _ => {
+            return Err(error(
+                "ALERT_SMS is 'twilio' or 'seven', or 'file' for development",
+            ));
+        }
     };
     let name = vars.required("ALERT_NAME")?;
     let is_name = name.chars().count() <= MAX_ALERT_NAME && !name.chars().any(char::is_control);
@@ -960,7 +988,7 @@ mod tests {
         };
         assert_eq!((&entra.role_alert, &entra.role_recipients), (&None, &None));
         // what means something only with alerts is a mistake without them, not a Hammer that silently tells nobody
-        for stray in ALERT_VARIABLES {
+        for stray in alert_variables() {
             let said = message(read(&with(tenant_vars(), &[(stray, "x")])));
             assert!(
                 said.starts_with(stray) && said.contains("ALERT_SMS is not"),
@@ -1012,7 +1040,7 @@ mod tests {
         assert_eq!(alerting.rules.max_per_hour, 5);
 
         // half a configuration is said at the start
-        let refused: [(&[(&str, &str)], &str); 16] = [
+        let refused: [(&[(&str, &str)], &str); 17] = [
             (&[("ALERT_SMS", "sms")], "ALERT_SMS is 'twilio'"),
             (&[("ALERT_SMS", "file")], "needs SIGN_IN=open"),
             (&[("ALERT_NAME", "")], "ALERT_NAME is required"),
@@ -1041,6 +1069,10 @@ mod tests {
             ),
             (&[("TWILIO_ENDPOINT", "http://example.com")], "https://"),
             (
+                &[("SEVEN_API_KEY", "hidden-key")],
+                "SEVEN_API_KEY is for a Hammer that sends through seven",
+            ),
+            (
                 &[("ALERT_SMS_FILE", "sms.jsonl")],
                 "ALERT_SMS_FILE is for development",
             ),
@@ -1052,6 +1084,61 @@ mod tests {
             let text = message(read(&with(alert_vars(), changed)));
             assert!(text.contains(expected), "{changed:?}: {text}");
             assert!(!text.contains("hidden-word"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_hammer_sends_through_one_provider_of_two() {
+        let mut vars = alert_vars();
+        vars.retain(|(name, _)| !name.starts_with("TWILIO_"));
+        let vars = with(
+            vars,
+            &[("ALERT_SMS", "seven"), ("SEVEN_API_KEY", "hidden-key")],
+        );
+        let alerting = read_tenant(&vars).expect("a configuration").alerting;
+        let alerting = alerting.expect("alerts");
+        assert_eq!(alerting.provider.name(), "seven");
+        let Provider::Seven(account) = &alerting.provider else {
+            panic!("seven");
+        };
+        assert_eq!(account.endpoint, seven::ENDPOINT);
+        assert_eq!(account.sender, "Hammer");
+        // nothing prints the key
+        assert!(!format!("{alerting:?}").contains("hidden-key"));
+
+        let elsewhere = with(vars.clone(), &[("SEVEN_ENDPOINT", "https://example.com/")]);
+        let alerting = read_tenant(&elsewhere).expect("a configuration").alerting;
+        let Some(Provider::Seven(account)) = alerting.map(|alerting| alerting.provider) else {
+            panic!("seven");
+        };
+        assert_eq!(account.endpoint, "https://example.com");
+
+        let refused: [(&[(&str, &str)], &str); 7] = [
+            (&[("SEVEN_API_KEY", "")], "SEVEN_API_KEY is required"),
+            (
+                &[("SEVEN_API_KEY", "two words")],
+                "SEVEN_API_KEY is the API key",
+            ),
+            (&[("SEVEN_ENDPOINT", "http://example.com")], "https://"),
+            (&[("ALERT_SENDER", "")], "ALERT_SENDER is required"),
+            // a name with a space arrives through Twilio, not through seven
+            (
+                &[("ALERT_SENDER", "Hammer One")],
+                "ALERT_SENDER is a number",
+            ),
+            (
+                &[("TWILIO_API_KEY", API_KEY)],
+                "TWILIO_API_KEY is for a Hammer that sends through Twilio",
+            ),
+            (
+                &[("ALERT_SMS_FILE", "sms.jsonl")],
+                "ALERT_SMS_FILE is for development",
+            ),
+        ];
+        for (changed, expected) in refused {
+            let text = message(read(&with(vars.clone(), changed)));
+            assert!(text.contains(expected), "{changed:?}: {text}");
+            assert!(!text.contains("hidden-key"), "{text}");
         }
     }
 
@@ -1073,8 +1160,12 @@ mod tests {
         let alerting = alerting.expect("alerts");
         assert_eq!(alerting.provider, Provider::File("sms.jsonl".into()));
         // it never sends anything real
-        let real = with(vars.to_vec(), &[("ALERT_SMS", "twilio")]);
-        assert!(message(read(&real)).contains("it sends no SMS"));
+        for provider in ["twilio", "seven"] {
+            let real = with(vars.to_vec(), &[("ALERT_SMS", provider)]);
+            assert!(message(read(&real)).contains("it sends no SMS"));
+        }
+        let with_seven = with(vars.to_vec(), &[("SEVEN_API_KEY", "hidden-key")]);
+        assert!(message(read(&with_seven)).contains("SEVEN_API_KEY is for a Hammer that sends"));
         let with_key = with(vars.to_vec(), &[("TWILIO_API_KEY", API_KEY)]);
         assert!(message(read(&with_key)).contains("TWILIO_API_KEY is for a Hammer that sends"));
         let with_sender = with(vars.to_vec(), &[("ALERT_SENDER", "Hammer")]);

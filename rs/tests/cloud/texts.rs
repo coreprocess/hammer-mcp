@@ -27,9 +27,9 @@ pub const API_KEY: &str = "SK000000000000000000000000000000bb";
 pub const API_SECRET: &str = "the-word-nobody-may-see";
 pub const SENDER: &str = "Hammer";
 /// An answer that takes so long comes too late for anybody.
-const HANGS_FOR: Duration = Duration::from_secs(2);
+pub const HANGS_FOR: Duration = Duration::from_secs(2);
 
-/// A message Twilio took.
+/// A message a provider took. `sid` is what the provider calls it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Text {
     pub sid: String,
@@ -44,7 +44,7 @@ pub struct Texts {
     pub taken: Vec<Text>,
     /// How often it was asked to take one.
     pub requests: usize,
-    /// What the next requests to take one are answered with, without taking it: the status and Twilio's code.
+    /// What the next requests to take one are answered with, without taking it: the status and the provider's code.
     pub refusals: VecDeque<(u16, u32)>,
     /// What every message to this number is refused with.
     pub unreachable: BTreeMap<String, (u16, u32)>,
