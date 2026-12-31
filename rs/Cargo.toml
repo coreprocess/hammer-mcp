@@ -3,7 +3,7 @@ name = "hammer"
 description = "Bans IP addresses for a time and stops applications in Azure: one MCP server per tenant, one console for people"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.101"
 license = "MIT"
 publish = false
 
