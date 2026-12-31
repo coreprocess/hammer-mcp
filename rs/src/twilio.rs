@@ -54,7 +54,9 @@ fn is_sender(text: &str) -> bool {
     let is_name = (1..=11).contains(&text.len())
         && text.chars().all(is_plain)
         && text.chars().any(|c| c.is_ascii_alphabetic());
-    is_name || text.parse::<Number>().is_ok()
+    // a number as it is sent: `Number` reads one with spaces, too, and `From` would carry them
+    let is_number = |number: Number| number.as_str() == text;
+    is_name || text.parse().is_ok_and(is_number)
 }
 
 /// What Twilio calls a message. It becomes part of an address, so nothing else is asked about.
@@ -235,7 +237,16 @@ mod tests {
         for sender in ["Hammer", "Hammer 24", "A", "+447700900123"] {
             assert!(is_sender(sender), "{sender}");
         }
-        for sender in ["", "12345", "Hammer-24", "Hammer North", "Hämmer", "+44"] {
+        let no_senders = [
+            "",
+            "12345",
+            "Hammer-24",
+            "Hammer North",
+            "Hämmer",
+            "+44",
+            "+44 7700 900123",
+        ];
+        for sender in no_senders {
             assert!(!is_sender(sender), "{sender}");
         }
     }

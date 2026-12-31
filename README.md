@@ -623,7 +623,7 @@ An account at seven needs this before a Hammer sends through it:
 - **Its lock against repetitions is off.** By default seven refuses the same text to the same number within 180
   seconds (code `402`). Hammer sends the same text again when the same thing happens again, such as a second stop or
   a second test of a recipient. The lock is switched off in the account's settings for SMS; while it is on, such a
-  message fails as `refused`.
+  message fails as `refused`, and so does a message Hammer sends once more because the answer to it did not come.
 - **It allows as many parts as a text needs.** A text of Hammer has up to five parts (see
   [Alerts by SMS](#alerts-by-sms)); seven refuses a text of more parts than the account allows (code `305`).
 - **It has credit.** Without it seven refuses every message (code `500`), which the alarm `sms_failed` tells.

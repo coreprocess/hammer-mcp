@@ -89,14 +89,14 @@ fn is_number(text: &str) -> bool {
 }
 
 async fn take(State(cloud): App, headers: HeaderMap, Form(form): Form<Fields>) -> Response {
-    if !is_known(&headers) {
-        return not_authenticated();
-    }
     let field = |name: &str| form.get(name).cloned().unwrap_or_default();
     let (to, from, body) = (field("to"), field("from"), field("text"));
     let (text, wait) = {
         let mut texts = cloud.texts();
         texts.requests += 1;
+        if !is_known(&headers) {
+            return not_authenticated();
+        }
         if let Some((status, code)) = texts.refusals.pop_front() {
             return refusal(status, code);
         }

@@ -772,7 +772,7 @@ async fn a_key_seven_does_not_know_is_told() {
     );
     // nothing was taken, nothing is tried again, and the key is in no line
     tokio::time::sleep(A_WHILE).await;
-    assert_eq!(taken_of(&cloud), (0, 0));
+    assert_eq!(taken_of(&cloud), (0, 1));
     assert!(!log.text().contains("another-key"));
     assert_discreet(&log, &cloud);
 }

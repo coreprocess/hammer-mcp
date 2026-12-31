@@ -5,7 +5,8 @@
 //!
 //! - `POST {endpoint}/api/sms` with the form fields `to`, `from` and `text`, the API key in the header `X-Api-Key`
 //!   and `Accept: application/json`. The answer has the return code in `success` (`"100"`: accepted) and one entry
-//!   in `messages` for the recipient, with its `id`, its own `success` and its `error`.
+//!   in `messages` for the recipient, with its `id`, its own `success` and its `error`. Its `debug` is `"true"`
+//!   where seven only looked at the message and sent nothing.
 //! - `GET {endpoint}/api/status` with `msg_id` answers a list of `{"id", "status", "status_time"}`. seven calls
 //!   this request deprecated in favour of its logbook, whose values it does not list; so this one is asked for as
 //!   long as it answers. When it does not, a message stays as taken and nothing else changes.
@@ -52,7 +53,9 @@ fn is_sender(text: &str) -> bool {
     let is_name = (1..=11).contains(&text.len())
         && text.chars().all(|c| c.is_ascii_alphanumeric())
         && text.chars().any(|c| c.is_ascii_alphabetic());
-    is_name || text.parse::<Number>().is_ok()
+    // a number as it is sent: `Number` reads one with spaces, too, and `from` would carry them
+    let is_number = |number: Number| number.as_str() == text;
+    is_name || text.parse().is_ok_and(is_number)
 }
 
 /// What seven calls a message: a number. It becomes part of a request, so nothing else is asked about.
@@ -105,49 +108,58 @@ fn taken(status: StatusCode, answer: &Value) -> Result<String, SmsError> {
         status: status.as_u16(),
         code,
     };
-    let code = match return_code(answer) {
-        Some(ACCEPTED) => {
-            let message = &answer["messages"][0];
-            if message["success"] == Value::Bool(false) {
-                return Err(refused(number(&message["error"])));
-            }
-            // seven took the message whatever it calls it; a name that cannot be used only means nobody asks later
-            return Ok(id_of(&message["id"]).unwrap_or_default());
-        }
-        Some(ERROR_WHILE_SENDING) => {
-            return Err(SmsError::Unanswered(format!(
-                "it answered the code {ERROR_WHILE_SENDING}"
-            )));
-        }
-        Some(code) => code,
+    let message = &answer["messages"][0];
+    let Some(code) = return_code(answer) else {
         // a busy or failing gateway, and an answer nobody can read: the message may be on its way
-        None if status == StatusCode::TOO_MANY_REQUESTS
+        let is_open = status == StatusCode::TOO_MANY_REQUESTS
             || status.is_server_error()
-            || status.is_success() =>
-        {
-            return Err(SmsError::Unanswered(format!(
-                "it answered {status} without a code"
-            )));
+            || status.is_success();
+        if is_open {
+            let said = format!("it answered {status} without a code");
+            return Err(SmsError::Unanswered(said));
         }
-        None => return Err(refused(None)),
+        return Err(refused(None));
     };
     // the code of the one recipient says more than "sending to at least one recipient failed"
-    let own = number(&answer["messages"][0]["error"]);
-    Err(refused(own.or(Some(code))))
+    let own = number(&message["error"]);
+    let is_taken = code == ACCEPTED && message["success"] != Value::Bool(false);
+    if !is_taken {
+        return match own.unwrap_or(code) {
+            ERROR_WHILE_SENDING => Err(SmsError::Unanswered(format!(
+                "it answered the code {ERROR_WHILE_SENDING}"
+            ))),
+            // accepted, and the recipient failed without a reason
+            ACCEPTED => Err(refused(None)),
+            code => Err(refused(Some(code))),
+        };
+    }
+    // seven looked at the message and sent nothing: an account or a key for trying things out
+    if matches!(&answer["debug"], Value::Bool(true)) || answer["debug"] == "true" {
+        return Err(refused(None));
+    }
+    // seven took the message whatever it calls it; a name that cannot be used only means nobody asks later
+    Ok(id_of(&message["id"]).unwrap_or_default())
 }
 
-/// What became of the message with this ID, from the list seven answers.
-fn fate(id: &str, answer: &Value) -> Delivery {
-    let reports = answer.as_array().map(Vec::as_slice).unwrap_or_default();
+/// What became of the message with this ID, from what seven answers when it is asked: a list of reports.
+fn fate(status: StatusCode, id: &str, answer: &Value) -> Result<Delivery, SmsError> {
+    if !status.is_success() {
+        return Err(SmsError::Unanswered(format!("it answered {status}")));
+    }
+    let Some(reports) = answer.as_array() else {
+        // no list, such as the return code alone for a key seven does not know
+        let (status, code) = (status.as_u16(), return_code(answer));
+        return Err(SmsError::Refused { status, code });
+    };
     let is_own = |report: &&Value| id_of(&report["id"]).as_deref() == Some(id);
     let report = reports.iter().find(is_own);
-    match report.and_then(|report| report["status"].as_str()) {
-        Some("DELIVERED") => Delivery::Delivered,
+    Ok(match report.and_then(|report| report["status"].as_str()) {
+        Some("DELIVERED" | "READ") => Delivery::Delivered,
         // seven gives a failed delivery no number
         Some("NOTDELIVERED" | "EXPIRED" | "REJECTED" | "FAILED") => Delivery::Failed { code: None },
         // accepted, transmitted, buffered: a carrier may never say more than that it took the message
         _ => Delivery::Pending,
-    }
+    })
 }
 
 pub struct Seven {
@@ -203,15 +215,7 @@ impl Seven {
             .http
             .get(format!("{}/api/status", self.account.endpoint));
         let (status, answer) = self.ask(request.query(&[("msg_id", id)])).await?;
-        if !status.is_success() {
-            return Err(SmsError::Unanswered(format!("it answered {status}")));
-        }
-        if !answer.is_array() {
-            // no list, such as the return code alone for a key seven does not know
-            let (status, code) = (status.as_u16(), return_code(&answer));
-            return Err(SmsError::Refused { status, code });
-        }
-        Ok(fate(id, &answer))
+        fate(status, id, &answer)
     }
 }
 
@@ -268,7 +272,16 @@ mod tests {
         };
         let said = no_key.check().expect_err("it is refused");
         assert!(said.starts_with("SEVEN_API_KEY") && !said.contains("two words"));
-        for sender in ["", "Hammer North", "Hammer 24", "Hämmer", "12345", "+44"] {
+        let no_senders = [
+            "",
+            "Hammer North",
+            "Hammer 24",
+            "Hämmer",
+            "12345",
+            "+44",
+            "+44 7700 900123",
+        ];
+        for sender in no_senders {
             let account = Account {
                 sender: sender.into(),
                 ..account()
@@ -320,6 +333,14 @@ mod tests {
         assert_eq!(taken(ok, &one_failed), refused(200, Some(202)));
         one_failed["messages"][0]["error"] = Value::Null;
         assert_eq!(taken(ok, &one_failed), refused(200, Some(101)));
+        one_failed["success"] = "100".into();
+        assert_eq!(taken(ok, &one_failed), refused(200, None));
+        // seven only looked at the message: nothing is on its way
+        for debug in [json!("true"), json!(true)] {
+            let mut tried = accepted();
+            tried["debug"] = debug;
+            assert_eq!(taken(ok, &tried), refused(200, None));
+        }
         // too little credit: trying again for some minutes does not help, and somebody has to know
         assert_eq!(
             taken(ok, &json!({"success": "500"})),
@@ -337,6 +358,12 @@ mod tests {
             matches!(taken(status, &answer), Err(SmsError::Unanswered(_)))
         };
         assert!(unanswered(StatusCode::OK, json!({"success": "600"})));
+        // also where it is the code of the one recipient
+        let mut one_open = accepted();
+        one_open["success"] = "101".into();
+        one_open["messages"][0]["success"] = false.into();
+        one_open["messages"][0]["error"] = "600".into();
+        assert!(unanswered(StatusCode::OK, one_open));
         assert!(unanswered(StatusCode::BAD_GATEWAY, Value::Null));
         assert!(unanswered(StatusCode::TOO_MANY_REQUESTS, Value::Null));
         // an answer nobody can read: the message may be on its way
@@ -358,19 +385,29 @@ mod tests {
             ])
         };
         let id = "77232007287";
-        assert_eq!(fate(id, &reports("DELIVERED")), Delivery::Delivered);
+        let fate = |id: &str, answer: &Value| fate(StatusCode::OK, id, answer);
+        for arrived in ["DELIVERED", "READ"] {
+            let fate = fate(id, &reports(arrived));
+            assert_eq!(fate, Ok(Delivery::Delivered), "{arrived}");
+        }
         for failed in ["NOTDELIVERED", "EXPIRED", "REJECTED", "FAILED"] {
             let fate = fate(id, &reports(failed));
-            assert_eq!(fate, Delivery::Failed { code: None }, "{failed}");
+            assert_eq!(fate, Ok(Delivery::Failed { code: None }), "{failed}");
         }
         for open in ["ACCEPTED", "TRANSMITTED", "BUFFERED", "SOMETHING_NEW"] {
-            assert_eq!(fate(id, &reports(open)), Delivery::Pending, "{open}");
+            assert_eq!(fate(id, &reports(open)), Ok(Delivery::Pending), "{open}");
         }
-        // an ID written as a number, a message seven does not know, and an answer that is no list
+        // an ID written as a number, and a message seven does not know
         let numbered = json!([{"id": 77_232_007_287_u64, "status": "DELIVERED"}]);
-        assert_eq!(fate(id, &numbered), Delivery::Delivered);
-        assert_eq!(fate("1", &reports("DELIVERED")), Delivery::Pending);
-        assert_eq!(fate(id, &json!({"success": "900"})), Delivery::Pending);
+        assert_eq!(fate(id, &numbered), Ok(Delivery::Delivered));
+        assert_eq!(fate("1", &reports("DELIVERED")), Ok(Delivery::Pending));
+        assert_eq!(fate(id, &json!([])), Ok(Delivery::Pending));
+        // an answer that is no list says nothing about the message, as little as a failure of the gateway
+        let refused = |code| Err(SmsError::Refused { status: 200, code });
+        assert_eq!(fate(id, &json!("900")), refused(Some(900)));
+        assert_eq!(fate(id, &Value::Null), refused(None));
+        let failing = super::fate(StatusCode::BAD_GATEWAY, id, &reports("DELIVERED"));
+        assert!(matches!(failing, Err(SmsError::Unanswered(_))));
     }
 
     #[test]
