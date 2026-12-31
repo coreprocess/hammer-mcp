@@ -10,7 +10,8 @@
 //! - Only `429` is documented as never processed. After a timeout or a `5xx` nobody knows, and Twilio offers nothing
 //!   that would tell it a request is a repetition.
 //!
-//! The tests pretend Twilio and accept what Hammer sends; `tests/twilio.rs` asks the real one.
+//! The tests pretend Twilio and accept what Hammer sends; `tests/twilio.rs` asks the real one. It ran on 2026-12-31
+//! in the region United States, with a restricted API key that may create and read messages.
 
 use std::time::Duration;
 

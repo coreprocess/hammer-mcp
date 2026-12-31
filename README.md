@@ -606,7 +606,7 @@ nobody. At its start a Hammer says in one line of its log whether its alerts are
 | `ALERT_MAX_PER_HOUR` | `20` | For how many occasions SMS are sent in an hour (1 to 200). |
 | `ALERT_SENDER` | required | Who the SMS come from: a number of the account in the international form, or a name of at most 11 letters and digits with a letter among them; through Twilio the name may have spaces. Not every country takes a name, and nobody can answer to one. |
 | `TWILIO_ACCOUNT_SID` | required with `twilio` | The SID of the account (`AC…`). |
-| `TWILIO_API_KEY` | required with `twilio` | The SID of an API key (`SK…`) of the region of `TWILIO_ENDPOINT`. |
+| `TWILIO_API_KEY` | required with `twilio` | The SID of an API key (`SK…`) of the region of `TWILIO_ENDPOINT`. A restricted key is enough: it needs to create and to read messages (`twilio/messaging/messages/create`, `twilio/messaging/messages/read`), and nothing else. |
 | `TWILIO_API_SECRET` | required with `twilio` | The secret of that key. It is the only secret of such a Hammer: give it from a secret store, never as plain configuration. Hammer never logs it and never prints its configuration. |
 | `TWILIO_ENDPOINT` | `https://api.twilio.com` | The API of another region, such as `https://api.dublin.ie1.twilio.com` for Ireland. Every request of Hammer to Twilio goes to this one host. A region has its own API keys. |
 | `SEVEN_API_KEY` | required with `seven` | The API key of the account at seven. It is the only secret of such a Hammer: give it from a secret store, never as plain configuration. Hammer never logs it and never prints its configuration. |
@@ -827,11 +827,17 @@ Run the one of a provider before a release whenever `rs/src/twilio.rs` or `rs/sr
 or what is read from its answers, and before a deployment with an account, a region or a sender that was not checked
 yet.
 
-The one of seven ran on 2026-12-31, against an account seven had not verified yet: seven took the messages and the
-same text twice, they arrived, and seven said so when it was asked. It also took the message to a number that is
-none, where the check expected a refusal then; what the check does since, and its part about a wrong key, have not
-run. **The one of Twilio has not run so far.** Until it has, sending through Twilio is built and not proven: switch
-the alerts on nowhere with it before, and take that out of this paragraph when it ran.
+Both ran on 2026-12-31:
+
+- **Twilio,** in the region United States, with a number of the account as the sender and a restricted API key
+  that may create and read messages and nothing else: Twilio took the message, it arrived, and Twilio said so
+  when it was asked. A number that is none (`400`, code `21211`), a message that is none (`404`, code `20404`) and
+  a wrong secret (`401`) were refused the way Hammer reads it. Another region and a name as the sender were not
+  checked.
+- **seven,** against an account seven had not verified yet, with a name as the sender: seven took the messages and
+  the same text twice, they arrived, and seven said so when it was asked. It also took the message to a number that
+  is none, where the check expected a refusal then; what the check does since, and its part about a wrong key, have
+  not run.
 
 The workflow of this repository is in [`PROJECT.md`](PROJECT.md), the rules for code in [`AGENTS.md`](AGENTS.md).
 
