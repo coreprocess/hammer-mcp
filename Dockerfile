@@ -2,20 +2,21 @@
 #   docker build -t hammer .
 #
 # The versions match toolchain.env. Every base image is pinned to its digest; a new version brings a new digest.
-FROM node:24.14.1-bookworm-slim@sha256:b506e7321f176aae77317f99d67a24b272c1f09f1d10f1761f2773447d8da26c AS web
+FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS web
 WORKDIR /src/ts
-# Corepack takes the version of pnpm and its checksum from package.json and refuses anything else.
+# Node.js no longer brings Corepack, so npm installs it. Corepack takes the version of pnpm and its checksum from
+# package.json and refuses anything else.
 COPY ts/package.json ts/pnpm-lock.yaml ./
-RUN corepack enable && pnpm fetch
+RUN npm install --global corepack@0.37.0 && corepack enable && pnpm fetch
 COPY ts ./
 RUN pnpm install --frozen-lockfile --offline && pnpm build
 
-FROM rust:1.98.0-bookworm@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922 AS server
+FROM rust:1.101.0-trixie@sha256:5acc77a1b13f4770295cabb9bec92ad15fea1f773af2e468a26af954b2fb31be AS server
 WORKDIR /src/rs
 COPY rs ./
 RUN cargo build --release --locked
 
-FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 COPY --from=server /src/rs/target/release/hammer /usr/local/bin/hammer
 COPY --from=web /src/ts/dist /srv/web
 ARG HAMMER_VERSION=dev
