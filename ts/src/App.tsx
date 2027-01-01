@@ -2,6 +2,7 @@ import { FluentProvider } from '@fluentui/react-components';
 import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createBrowserRouter } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
+import { AlertsPage } from './alerts/AlertsPage.tsx';
 import { isFinalError } from './api.ts';
 import { BansPage } from './bans/BansPage.tsx';
 import { LanguageProvider } from './language/LanguageContext.tsx';
@@ -30,6 +31,7 @@ const router = createBrowserRouter([
         children: [
             { index: true, element: <BansPage /> },
             { path: 'shutdown', element: <ShutdownPage /> },
+            { path: 'alerts', element: <AlertsPage /> },
             { path: '*', element: <NotFoundPage /> },
         ],
     },

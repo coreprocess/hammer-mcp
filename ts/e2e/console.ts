@@ -16,9 +16,31 @@ export async function call<T>(page: Page, name: string, tool: string, input: obj
     return response.json();
 }
 
-/** Takes back what earlier tests left: every ban, and everything that was stopped. */
+/** What the console answers for a tool a Hammer does not have. */
+const NO_SUCH_TOOL = 501;
+
+/** Empties the list of a tenant and ends its alerts: the list first, so that nobody is told about the rest. */
+async function quieten(page: Page, name: string) {
+    const listed = await page.request.post(`/api/hammers/${name}/tools/list_recipients`, { data: {} });
+    // a tenant without alerts has neither
+    if (listed.status() === NO_SUCH_TOOL) {
+        return;
+    }
+    expect(listed.status(), await listed.text()).toBe(200);
+    const { recipients }: { recipients: { number: string }[] } = await listed.json();
+    for (const { number } of recipients) {
+        await call(page, name, 'remove_recipient', { number });
+    }
+    const { entries } = await call<{ entries: { key: string }[] }>(page, name, 'list_alerts', { page_size: 200 });
+    for (const { key } of entries) {
+        await call(page, name, 'end_alert', { key, reason: 'a new test' });
+    }
+}
+
+/** Takes back what earlier tests left: every ban, everything that was stopped, the open alerts and who is told. */
 export async function reset(page: Page) {
     for (const name of TENANTS) {
+        await quieten(page, name);
         const { entries } = await call<{ entries: { ip: string }[] }>(page, name, 'list_bans', { page_size: 200 });
         if (entries.length > 0) {
             const ips = entries.map(({ ip }) => ip);

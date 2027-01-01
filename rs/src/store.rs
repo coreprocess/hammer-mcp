@@ -317,6 +317,8 @@ impl Keeper {
             };
             let mut state = State::clone(&known);
             let result = act(&mut state)?;
+            // what the change added may need a later version of the file
+            let state = state.upgraded();
             if state == *known {
                 // Nothing is left to do. After a write without an answer that is so when the write got through
                 // and another instance wrote after it. Then the first run tells what this change did, not the

@@ -111,6 +111,7 @@ export function StopDialog({ hammer, onClose }: { hammer: Hammer; onClose: () =>
         return (
             <FormDialog key="answer" title={words.result} submit={async () => undefined} onClose={onClose}>
                 <Text>{words.accepted(...count(result.accepted.length))}</Text>
+                {result.sms !== undefined && <Text>{named(texts.sms.told, result.sms)}</Text>}
                 {again > 0 && <Text>{words.again(...count(again))}</Text>}
                 {result.already.length > 0 && <Text>{words.already(...count(result.already.length))}</Text>}
                 {result.unseen.length > 0 && (
@@ -149,7 +150,9 @@ export function StopDialog({ hammer, onClose }: { hammer: Hammer; onClose: () =>
             submit={() => api.stop(hammer, { ...choice, reason })}
             onDone={(answer) => {
                 if (answer.accepted.length > 0) {
-                    notify(words.done(...count(answer.accepted.length)));
+                    const done = words.done(...count(answer.accepted.length));
+                    // a Hammer that tells people by SMS says whether it does so for this stop
+                    notify(answer.sms === undefined ? done : texts.sms.after(done, named(texts.sms.told, answer.sms)));
                 }
                 const isAllSaid =
                     answer.already.length === 0 &&

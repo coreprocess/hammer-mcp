@@ -70,6 +70,7 @@ export function Shell() {
     const areas = [
         { to: '/', label: texts.shell.bans },
         { to: '/shutdown', label: texts.shell.shutdown },
+        { to: '/alerts', label: texts.shell.alerts },
     ];
     return (
         <div className={styles.shell}>

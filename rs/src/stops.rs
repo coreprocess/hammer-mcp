@@ -158,6 +158,40 @@ impl Limits {
     }
 }
 
+/// Whether the people on the list were told something by SMS.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Telling {
+    #[default]
+    No,
+    /// It was written down and nothing was sent, because of the limit of the hour or because nobody was on the list.
+    /// They are told as soon as an SMS can be sent, if it still holds then.
+    Owed,
+    Yes,
+}
+
+/// What the people on the list were told by SMS about an entry. It holds for the calls the entry stands for: with a
+/// new call it begins anew. So they are told once, whatever restarts and however many instances look.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Said {
+    /// That it does not stop or start.
+    #[serde(default)]
+    pub stuck: Telling,
+    /// That somebody else started it again.
+    #[serde(default)]
+    pub runs_again: Telling,
+}
+
+impl Said {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "the signature serde asks for"
+    )]
+    fn is_nothing(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Something Hammer stopped, or is about to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stopped {
@@ -180,6 +214,8 @@ pub struct Stopped {
     /// say that it stands, although it is about to run.
     #[serde(default)]
     pub told_to_start: bool,
+    #[serde(default, skip_serializing_if = "Said::is_nothing")]
+    pub said: Said,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,6 +463,7 @@ impl State {
                     known.stop = stop.clone();
                     known.start = None;
                     known.stop_again = None;
+                    known.said = Said::default();
                 }
                 None => {
                     let entry = Stopped {
@@ -438,6 +475,7 @@ impl State {
                         start: None,
                         stop_again: None,
                         told_to_start: false,
+                        said: Said::default(),
                     };
                     self.stopped.insert(resource.id.clone(), entry);
                 }
@@ -478,6 +516,7 @@ impl State {
                 Phase::Stopping | Phase::Stopped => {
                     known.phase = Phase::Starting;
                     known.stop_again = None;
+                    known.said = Said::default();
                     known.start = Some(Order {
                         by: caller.clone(),
                         reason: reason.to_owned(),
@@ -546,6 +585,7 @@ impl State {
                         }
                         entry.phase = Phase::Stopping;
                         entry.stopped_at = None;
+                        entry.said = Said::default();
                     }),
                     Next::Forget(_) => self.set(id, |entry| entry.stop_again = None),
                     Next::MarkStopped => self.set(id, |entry| {
