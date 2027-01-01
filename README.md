@@ -596,7 +596,9 @@ Everything is set with environment variables. `MODE` and `LISTEN` are for both w
 These are for the Hammer of a tenant that tells people by SMS (see [Alerts by SMS](#alerts-by-sms)). `ALERT_SMS`
 switches it on. Without `ALERT_SMS` none of the others may be set, and with it everything that is required has to
 be there: half a configuration is an error at the start that names the variable, not a Hammer that silently tells
-nobody. At its start a Hammer says in one line of its log whether its alerts are on or off.
+nobody. At its start a Hammer says in one line of its log whether its alerts are on or off; when they are on, the
+line names who sends the SMS (`provider`) and the limit of the hour (`max_per_hour`), so that the log shows what a
+Hammer runs with.
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
