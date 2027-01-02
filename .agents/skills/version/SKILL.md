@@ -136,6 +136,8 @@ Once `v1.0.0` exists, use the standard table above without adjustment.
 - [ ] CI passed for the target commit.
 - [ ] If `rs/src/arm.rs` changed what goes to Azure or what is read from it since the last tag: `rs/tests/azure.rs`
       ran against the real Azure (`README.md` → Development), or the maintainer knows that it did not.
+- [ ] The same for what goes to a provider of SMS or is read from it: `rs/src/twilio.rs` with `rs/tests/twilio.rs`,
+      `rs/src/seven.rs` with `rs/tests/seven.rs`.
 - [ ] Bump level matches the highest-applicable change since the last tag.
 - [ ] Pre-1.0 mode applied if the current major is `0` (or if no prior tag exists).
 - [ ] Tag is annotated (`git tag -a`), with a non-empty message and no AI attribution.

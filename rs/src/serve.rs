@@ -94,6 +94,7 @@ fn build(mode: Mode) -> Result<(Router, JoinSet<()>), Failure> {
             match &config.alerting {
                 Some(alerting) => tracing::info!(
                     provider = alerting.provider.name(),
+                    max_per_hour = alerting.rules.max_per_hour,
                     "alerts are on: this Hammer tells the people on its list by SMS"
                 ),
                 None => tracing::info!("alerts are off: this Hammer sends no SMS"),
